@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import express from 'express'
-import { parseProjectOwners, pollProductionRelease, registerDeploymentRoutes, resolveProjectOwners, retryRelease, runCommand, validateWorkflowConfig } from './deployment.ts'
+import { parseProjectOwners, pollProductionRelease, registerDeploymentRoutes, resolveMergeReviewer, resolveProjectOwners, retryRelease, runCommand, validateWorkflowConfig } from './deployment.ts'
 
 test('resolves git usernames embedded by newer crs2 owner output', () => {
   const output = [
@@ -29,6 +29,26 @@ test('keeps supporting the legacy display-name mapping', () => {
   })
 
   assert.equal(owners[1].gitUserName, 'junyu.hou')
+})
+
+test('resolves merge reviewer from the existing Git user mapping', async () => {
+  const ownerMap = JSON.parse(await readFile(new URL('../project-owner-map.json', import.meta.url), 'utf8'))
+  const owners = resolveProjectOwners(['黄俊良', '姚博', '侯俊宇'], ownerMap)
+  for (const [displayName, gitUserName] of Object.entries(ownerMap)) {
+    const access = {
+      projectName: 'local-test',
+      currentGitUser: ` ${String(gitUserName).toUpperCase()} `,
+      owners,
+      isCurrentUserOwner: true,
+      reviewerRequired: false,
+    }
+    assert.equal(resolveMergeReviewer(access, ''), displayName)
+  }
+  assert.equal(resolveMergeReviewer({
+    projectName: 'local-test', currentGitUser: 'other.user', owners,
+    isCurrentUserOwner: false, reviewerRequired: true,
+  }, '姚博'), '姚博')
+  assert.equal(resolveMergeReviewer(null, ''), '')
 })
 
 test('validates the editable workflow config', async () => {
@@ -69,6 +89,36 @@ for (const variant of ['current', 'manual-description', 'legacy', 'legacy-owner'
     })
     assert.equal(result.exitCode, 0, result.output)
     assert.match(result.output, /REVIEWER_CONFIRMED/)
+    assert.match(result.output, /TITLE_CONFIRMED/)
+    assert.match(result.output, /MERGE_PROMPTS_COMPLETE/)
+  })
+}
+
+for (const isCurrentUserOwner of [true, false]) {
+  test(`merge explicitly matches the mapped reviewer even when CLI defaults to someone else (owner=${isCurrentUserOwner})`, async () => {
+    const config = validateWorkflowConfig(JSON.parse(await readFile(new URL('../deploy.workflow.json', import.meta.url), 'utf8')))
+    const ownerMap = JSON.parse(await readFile(new URL('../project-owner-map.json', import.meta.url), 'utf8'))
+    const reviewer = resolveMergeReviewer({
+      projectName: 'local-test',
+      currentGitUser: isCurrentUserOwner ? 'junyu.hou' : 'other.user',
+      owners: resolveProjectOwners(['黄俊良', '姚博', '侯俊宇'], ownerMap),
+      isCurrentUserOwner,
+      reviewerRequired: !isCurrentUserOwner,
+    }, '姚博')
+    const session = {
+      path: process.cwd(), cancelled: false,
+      steps: [{ id: 'merge', label: '模拟指定评审人', status: 'running' }], logs: [],
+    } as unknown as Parameters<typeof runCommand>[0]
+    const result = await runCommand(session, 'merge', {
+      ...config.commands.merge,
+      interactive: false,
+      program: 'node',
+      args: [fileURLToPath(new URL('./fixtures/merge-prompts.cjs', import.meta.url)),
+        isCurrentUserOwner ? 'explicit-current' : 'explicit-selected', '', ...config.commands.merge.args],
+      timeoutMs: 15000,
+    }, { mergeReviewer: reviewer, mergeTitleResponse: '', mergeDescription: '', reviewerKeys: '' })
+    assert.equal(result.exitCode, 0, result.output)
+    assert.match(result.output, new RegExp(`REVIEWER_MATCHED:${isCurrentUserOwner ? '侯俊宇' : '姚博'}`))
     assert.match(result.output, /TITLE_CONFIRMED/)
     assert.match(result.output, /MERGE_PROMPTS_COMPLETE/)
   })

@@ -62,7 +62,7 @@
     "merge": {
       "label": "创建并合并代码",
       "program": "crs2",
-      "args": ["em"],
+      "args": ["em", "--reviewer={{mergeReviewer}}"],
       "interactive": true,
       "responses": [
         { "prompt": "请选择本次合并的主评审人", "value": "", "delayMs": 250, "optional": true },

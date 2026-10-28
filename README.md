@@ -43,7 +43,7 @@
 
 部署确认前会在项目根目录执行 `crs2 show project --showOwner`。中文 Owner 与 Git 用户名的对应关系维护在 `project-owner-map.json`；当前 Git 用户不是 Owner 时必须选择审核人，界面会提示通知该审核人，旧版 `crs2 em` 出现审核人选择问题时会选择同一个人。
 
-新版 `crs2 em` 的“请选择本次合并的主评审人”默认定位当前用户所在行，应用会自动回车接受该默认值，等待标题提示后再单独回车接受 AI 标题。旧版“请选择项目评审人 / Owner”仍按部署窗口选择的审核人处理；新版未开启 AI PR 时的人工描述提示也会自动填写 Merge 描述。
+`crs2 em` 通过 `--reviewer` 明确指定主评审人：当前仓库 Git 用户是 Owner 时，按 `project-owner-map.json` 或 Owner 输出中的 Git 用户名找到对应中文姓名；非 Owner 时使用部署窗口选择的审核人。CLI 会按身份匹配候选人，不依赖 CRS 登录账号或列表默认行。等待标题提示后，应用再单独回车接受 AI 标题；新版未开启 AI PR 时的人工描述提示也会自动填写 Merge 描述。
 
 Merge 标题默认接受 `crs2 em` 内置 AI 生成的默认值，无需填写，生成内容会在实时命令日志中回显。关闭“优先使用 crs2 AI”后才要求填写 Angular 风格标题；Merge 描述始终可选。
 
@@ -58,6 +58,7 @@ Merge 标题默认接受 `crs2 em` 内置 AI 生成的默认值，无需填写�
 - `directReleaseBranches`：允许跳过 Owner 检查、`crs2 em` 和合并同步，直接进入测试/生产发布的分支列表，默认包含 `master`
 - `commands.*`：命令、参数、超时和交互回答
 - `commands.merge.responses`：`crs2 em` 的问答顺序；`prompt` 是问题中稳定的一段文本，`value` 是自动输入内容，`optional` 可兼容不同 CLI 版本
+- `commands.merge.args` 中的 `--reviewer={{mergeReviewer}}`：使用 Git 用户映射后的评审人身份，匹配失败时由 CLI 报错，避免误用默认行；自定义过流程配置时请保留此参数
 - `mergeRetry`、`mergePoll`、`productionPoll`：合并重试、同步轮询和生产发布轮询策略
 - `releaseErrorRetry`：测试发布命令报错后的重试策略
 

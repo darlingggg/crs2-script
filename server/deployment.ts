@@ -664,6 +664,16 @@ async function inspectOwnerAccess(path: string, gitUserName: string, ownerMapPat
   }
 }
 
+export function resolveMergeReviewer(ownerAccess: OwnerAccess | null, reviewerName: string) {
+  if (!ownerAccess) return ''
+  if (!ownerAccess.isCurrentUserOwner) {
+    return ownerAccess.owners.find((owner) => owner.displayName === reviewerName)?.displayName || ''
+  }
+  const gitUserName = ownerAccess.currentGitUser.trim().toLowerCase()
+  return ownerAccess.owners.find((owner) => owner.gitUserName?.trim().toLowerCase() === gitUserName)?.displayName
+    || ownerAccess.currentGitUser.trim()
+}
+
 function initializeSteps(config: WorkflowConfig): DeploymentStep[] {
   return [
     { id: 'prepare', label: '准备部署内容', status: 'pending' },
@@ -696,6 +706,7 @@ async function executeDeployment(
     mergeTitle: input.mergeTitle,
     mergeTitleResponse: input.useCrsAiTitle ? '' : input.mergeTitle,
     mergeDescription: input.mergeDescription,
+    mergeReviewer: resolveMergeReviewer(ownerAccess, input.reviewerName),
     reviewerKeys: reviewerIndex > 0 ? '\u001b[B'.repeat(reviewerIndex) : '',
   }
 
@@ -750,6 +761,7 @@ async function executeDeployment(
       addLog(session, 'merge', `当前分支 ${session.sourceBranch} 命中 directReleaseBranches，跳过合并流程`)
     } else {
       startStep(session, 'merge')
+      addLog(session, 'merge', `根据当前仓库 Git 用户 ${ownerAccess?.currentGitUser || '未配置'} 和用户映射指定主评审人：${context.mergeReviewer}`)
       if (ownerAccess && !ownerAccess.isCurrentUserOwner) {
         const reviewer = ownerAccess.owners[reviewerIndex]
         addLog(session, 'merge', `当前 Git 用户 ${ownerAccess.currentGitUser || '未配置'} 不是项目 Owner；已选择 ${reviewer.displayName} 作为审核人，请通知其进行合并分支`)
