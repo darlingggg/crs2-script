@@ -44,6 +44,36 @@ test('validates the editable workflow config', async () => {
   assert.throws(() => validateWorkflowConfig(missingRetry), /releaseErrorRetry 配置不完整/)
 })
 
+for (const variant of ['current', 'manual-description', 'legacy', 'legacy-owner']) {
+  test(`merge confirms reviewer and title separately (${variant})`, async () => {
+    const config = validateWorkflowConfig(JSON.parse(await readFile(new URL('../deploy.workflow.json', import.meta.url), 'utf8')))
+    const session = {
+      path: process.cwd(),
+      cancelled: false,
+      steps: [{ id: 'merge', label: '模拟合并交互', status: 'running' }],
+      logs: [],
+    } as unknown as Parameters<typeof runCommand>[0]
+    const description = '本地模拟描述'
+    const title = variant === 'legacy' ? 'fix: 手动标题' : ''
+    const result = await runCommand(session, 'merge', {
+      ...config.commands.merge,
+      interactive: false,
+      program: 'node',
+      args: [fileURLToPath(new URL('./fixtures/merge-prompts.cjs', import.meta.url)), variant, description],
+      timeoutMs: 15000,
+    }, {
+      // New crs2 already focuses the current user (third row): do not move it again.
+      reviewerKeys: '\u001b[B\u001b[B',
+      mergeTitleResponse: title,
+      mergeDescription: description,
+    })
+    assert.equal(result.exitCode, 0, result.output)
+    assert.match(result.output, /REVIEWER_CONFIRMED/)
+    assert.match(result.output, /TITLE_CONFIRMED/)
+    assert.match(result.output, /MERGE_PROMPTS_COMPLETE/)
+  })
+}
+
 test('release succeeds immediately without waiting or retrying', async () => {
   const attempts: number[] = []
   const waits: number[] = []
