@@ -9,6 +9,9 @@
   "display": {
     "testEnvironment": "国内(测试)",
     "testTask": "mtat-prod",
+    "testTasksByProject": {
+      "tbox-taoma": "tbox-prod"
+    },
     "productionEnvironment": "国内(PROD)"
   },
   "mergePoll": {
@@ -100,11 +103,6 @@
       "program": "crs2",
       "args": ["er"],
       "interactive": true,
-      "responses": [
-        { "prompt": "请选择环境", "value": "", "delayMs": 250 },
-        { "prompt": "请选择你需要发版的任务", "value": "\u001b[B\u001b[B", "delayMs": 250 },
-        { "prompt": "(Y/n)", "value": "y", "delayMs": 250 }
-      ],
       "timeoutMs": 600000
     },
     "productionRelease": {
@@ -112,11 +110,6 @@
       "program": "crs2",
       "args": ["er"],
       "interactive": true,
-      "responses": [
-        { "prompt": "请选择环境", "value": "\u001b[B\u001b[B", "delayMs": 250 },
-        { "prompt": "请选择你需要发版的任务", "value": "\u001b[B\u001b[B", "delayMs": 250, "optional": true },
-        { "prompt": "(Y/n)", "value": "y", "delayMs": 250 }
-      ],
       "timeoutMs": 300000
     }
   }

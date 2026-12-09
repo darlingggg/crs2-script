@@ -34,7 +34,7 @@
 3. 执行 `git fetch origin --prune` 并推送当前分支
 4. 普通开发分支执行 `crs2 em` 创建合并；遇到 GitLab 分支同步延迟时每 10 秒重试，最多执行 3 次
 5. 普通开发分支切换 `master`，轮询 `git pull` 直到包含来源分支提交；`directReleaseBranches` 中的分支跳过第 4、5 步
-6. 执行国内测试环境的 `mtat-prod` 发布
+6. 执行国内测试环境发布，使用项目配置的任务名称
 7. 每分钟尝试一次国内生产发布，最多 10 次
 
 测试发布命令运行中若报告错误，会终止当前命令，等待 15 秒后重新执行同一命令；再次报错则结束本次部署。测试发布命令以非零退出码结束时也按此规则重试。生产发布若报告错误，则结束当前命令并继续下一轮每分钟一次的尝试，直到成功或 10 次用尽。
@@ -47,7 +47,7 @@
 
 Merge 标题默认接受 `crs2 em` 内置 AI 生成的默认值，无需填写，生成内容会在实时命令日志中回显。关闭“优先使用 crs2 AI”后才要求填写 Angular 风格标题；Merge 描述始终可选。
 
-测试和生产发布统一使用交互式命令 `crs2 er`：测试依次选择“国内(测试)”和 `mtat-prod`；生产选择“国内(PROD)”后通常直接确认，若个别项目仍出现任务问题则选择 `mtat-prod`。
+测试和生产发布都使用交互式命令 `crs2 er`。应用按名称选择环境和任务，核对 CLI 回显后才确认发布。测试使用“国内(测试)”，生产使用“国内(PROD)”。生产出现任务选择时，也使用对应项目的任务名称。目标缺失或回显不一致会终止部署。
 
 ### JSON 流程配置
 
@@ -57,6 +57,7 @@ Merge 标题默认接受 `crs2 em` 内置 AI 生成的默认值，无需填写�
 
 - `directReleaseBranches`：允许跳过 Owner 检查、`crs2 em` 和合并同步，直接进入测试/生产发布的分支列表，默认包含 `master`
 - `commands.*`：命令、参数、超时和交互回答
+- `display.testTasksByProject` 配置项目的发版任务，例如 `tbox-taoma` 使用 `tbox-prod`。没有项目配置时使用 `display.testTask`，默认为 `mtat-prod`。
 - `commands.merge.responses`：`crs2 em` 的问答顺序；`prompt` 是问题中稳定的一段文本，`value` 是自动输入内容，`optional` 可兼容不同 CLI 版本
 - `commands.merge.args` 中的 `--reviewer={{mergeReviewer}}`：使用 Git 用户映射后的评审人身份，匹配失败时由 CLI 报错，避免误用默认行；自定义过流程配置时请保留此参数
 - `mergeRetry`、`mergePoll`、`productionPoll`：合并重试、同步轮询和生产发布轮询策略

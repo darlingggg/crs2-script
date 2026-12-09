@@ -1,9 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { Express, Request, Response } from 'express'
 import * as pty from 'node-pty'
+import { createReleaseInteraction, ReleaseSelectionFailure, type ReleaseTarget } from './release-prompts.ts'
 
 type RepositoryInfo = {
   isGitRepository: boolean
@@ -42,6 +44,7 @@ type WorkflowConfig = {
   display: {
     testEnvironment: string
     testTask: string
+    testTasksByProject?: Record<string, string>
     productionEnvironment: string
   }
   mergePoll: { intervalMs: number; maxAttempts: number }
@@ -228,6 +231,14 @@ export function validateWorkflowConfig(value: unknown): WorkflowConfig {
   if (!isRecord(value.display)) throw new DeploymentFailure('display 配置不完整')
   requireText(value.display.testEnvironment, 'display.testEnvironment')
   requireText(value.display.testTask, 'display.testTask')
+  if (value.display.testTasksByProject !== undefined) {
+    if (!isRecord(value.display.testTasksByProject)) {
+      throw new DeploymentFailure('display.testTasksByProject 必须是 JSON 对象')
+    }
+    for (const [project, task] of Object.entries(value.display.testTasksByProject)) {
+      requireText(task, `display.testTasksByProject.${project}`)
+    }
+  }
   requireText(value.display.productionEnvironment, 'display.productionEnvironment')
 
   for (const pollName of ['mergePoll', 'releaseErrorRetry', 'productionPoll'] as const) {
@@ -300,6 +311,24 @@ function isDirectReleaseBranch(branch: string, config: WorkflowConfig) {
   return config.directReleaseBranches.includes(branch)
 }
 
+function resolveTestTask(config: WorkflowConfig, repository: RepositoryInfo | undefined, ownerAccess: OwnerAccess | null) {
+  const projects = [
+    ownerAccess?.projectName,
+    repository?.remote?.split(/[/:]/).at(-1)?.replace(/\.git$/, ''),
+    repository?.root && basename(repository.root),
+  ]
+  const tasks = config.display.testTasksByProject
+  const project = tasks && projects.find((name) => name && Object.hasOwn(tasks, name))
+  return project && tasks ? tasks[project] : config.display.testTask
+}
+
+function crsReleaseTarget(command: CommandConfig, target: ReleaseTarget) {
+  if (command.program === 'crs2' && command.interactive
+    && (command.args[0] === 'er' || (command.args[0] === 'exec' && command.args[1] === 'release'))) {
+    return target
+  }
+}
+
 function delay(session: DeploymentSession, ms: number) {
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(resolve, ms)
@@ -320,11 +349,12 @@ export function runCommand(
   config: CommandConfig,
   context: Record<string, string>,
   abortOnErrorOutput = false,
+  releaseTarget?: ReleaseTarget,
 ) {
   if (session.cancelled) return Promise.reject(new DeploymentCancelled('部署已取消'))
 
   const args = config.args.map((arg) => renderTemplate(arg, context))
-  const responses = (config.responses || []).map((response) => ({
+  const responses = (releaseTarget ? [] : config.responses || []).map((response) => ({
     value: renderTemplate(response.value, context),
     delayMs: response.delayMs,
     prompt: response.prompt,
@@ -346,11 +376,21 @@ export function runCommand(
 
   return new Promise<{ exitCode: number; output: string }>((resolve, reject) => {
     let output = ''
-    let outputFailure: DeploymentFailure | undefined
+    let outputFailure: Error | undefined
     let timedOut = false
     let settled = false
     const responseTimers: NodeJS.Timeout[] = []
+    let releaseTimer: NodeJS.Timeout | undefined
+    const release = releaseTarget && createReleaseInteraction(releaseTarget, (message) => addLog(session, stepId, message))
     let writeInput: (value: string) => void = () => undefined
+    let writeReleaseInput: (value: string) => void = () => undefined
+
+    const abort = (error: Error) => {
+      outputFailure = error
+      responseTimers.forEach(clearTimeout)
+      clearTimeout(releaseTimer)
+      if (session.child) terminateChild(session.child)
+    }
 
     let responseIndex = 0
     let responseScheduled = false
@@ -378,19 +418,33 @@ export function runCommand(
     scheduleNextResponse()
 
     const capture = (chunk: Buffer | string, level: DeploymentLog['level']) => {
-      const text = stripAnsi(typeof chunk === 'string' ? chunk : chunk.toString('utf8'))
+      const raw = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      const text = stripAnsi(raw)
       output += text
       addLog(session, stepId, text, level)
       if (abortOnErrorOutput && !outputFailure && /(?:^|\s)ERR(?:\s|[:：])/.test(output)) {
         const message = output.match(/ERR\s+请求信息\s*[:：]\s*([^!！\n]*[!！]?)/)?.[0]
           || output.match(/ERR(?:\s|[:：])[^\n]*/)?.[0]?.slice(0, 300)
-        outputFailure = new DeploymentFailure(message || `${config.label}返回错误，请查看执行日志`)
-        responseTimers.forEach(clearTimeout)
-        if (session.child) terminateChild(session.child)
+        abort(new DeploymentFailure(message || `${config.label}返回错误，请查看执行日志`))
         return
       }
       if (outputFailure) return
-      scheduleNextResponse()
+      if (release && !release.submitted) {
+        release.capture(raw)
+        clearTimeout(releaseTimer)
+        // Coalesce fragmented terminal redraws before reading the highlighted choice.
+        releaseTimer = setTimeout(() => {
+          if (session.cancelled || timedOut || settled) return
+          try {
+            const input = release.nextInput()
+            if (input) writeReleaseInput(input)
+          } catch (error) {
+            abort(error instanceof Error ? error : new ReleaseSelectionFailure(String(error)))
+          }
+        }, 100)
+      } else {
+        scheduleNextResponse()
+      }
     }
 
     const timeout = setTimeout(() => {
@@ -403,9 +457,13 @@ export function runCommand(
       settled = true
       clearTimeout(timeout)
       responseTimers.forEach(clearTimeout)
+      clearTimeout(releaseTimer)
       session.child = undefined
       if (session.cancelled) return reject(new DeploymentCancelled('部署已取消'))
       if (outputFailure) return reject(outputFailure)
+      if (release && !release.submitted && (timedOut || exitCode === 0)) {
+        return reject(new ReleaseSelectionFailure(`未能核验并确认发布目标「${releaseTarget.environment} / ${releaseTarget.task}」，请查看交互日志`))
+      }
       if (timedOut) return reject(new DeploymentFailure(`${config.label}执行超时`))
       resolve({ exitCode, output: stripAnsi(output).trim() })
     }
@@ -415,6 +473,7 @@ export function runCommand(
       settled = true
       clearTimeout(timeout)
       responseTimers.forEach(clearTimeout)
+      clearTimeout(releaseTimer)
       session.child = undefined
       reject(error)
     }
@@ -431,6 +490,7 @@ export function runCommand(
         })
         session.child = terminal
         writeInput = (value) => terminal.write(`${value}\r`)
+        writeReleaseInput = (value) => terminal.write(value)
         terminal.onData((data) => capture(data, 'info'))
         terminal.onExit(({ exitCode }) => finish(exitCode))
         scheduleNextResponse()
@@ -481,7 +541,7 @@ export async function retryRelease<T>(
     try {
       return await execute(attempt)
     } catch (error) {
-      if (error instanceof DeploymentCancelled || attempt === policy.maxAttempts) throw error
+      if (error instanceof DeploymentCancelled || error instanceof ReleaseSelectionFailure || attempt === policy.maxAttempts) throw error
       onRetry(attempt + 1, error)
       await wait(policy.intervalMs)
     }
@@ -495,14 +555,14 @@ async function runReleaseWithErrorRetry(
   command: CommandConfig,
   context: Record<string, string>,
   policy: { intervalMs: number; maxAttempts: number },
-  failOnExitCode: boolean,
+  releaseTarget?: ReleaseTarget,
 ) {
   return retryRelease(
     policy,
     async (attempt) => {
-      if (failOnExitCode) getStep(session, stepId).detail = `第 ${attempt}/${policy.maxAttempts} 次尝试`
-      const result = await runCommand(session, stepId, command, context, true)
-      if (failOnExitCode && result.exitCode !== 0) {
+      getStep(session, stepId).detail = `第 ${attempt}/${policy.maxAttempts} 次尝试`
+      const result = await runCommand(session, stepId, command, context, true, releaseTarget)
+      if (result.exitCode !== 0) {
         throw new DeploymentFailure(result.output || `${command.label}失败，退出码 ${result.exitCode}`)
       }
       return result
@@ -528,7 +588,7 @@ export async function pollProductionRelease(
     try {
       if ((await execute(attempt)).exitCode === 0) return
     } catch (error) {
-      if (error instanceof DeploymentCancelled) throw error
+      if (error instanceof DeploymentCancelled || error instanceof ReleaseSelectionFailure) throw error
       onError(attempt, error)
     }
   }
@@ -816,13 +876,24 @@ async function executeDeployment(
     }
 
     startStep(session, 'test_release')
-    await runReleaseWithErrorRetry(session, 'test_release', config.commands.testRelease, context, config.releaseErrorRetry, true)
-    finishStep(session, 'test_release', `${config.display.testEnvironment} / ${config.display.testTask}`)
+    const testTask = resolveTestTask(config, repository, ownerAccess)
+    const testTarget = crsReleaseTarget(config.commands.testRelease, {
+      environment: config.display.testEnvironment,
+      task: testTask,
+      taskOptional: false,
+    })
+    await runReleaseWithErrorRetry(session, 'test_release', config.commands.testRelease, context, config.releaseErrorRetry, testTarget)
+    finishStep(session, 'test_release', `${config.display.testEnvironment} / ${testTask}`)
 
     startStep(session, 'production_release')
+    const productionTarget = crsReleaseTarget(config.commands.productionRelease, {
+      environment: config.display.productionEnvironment,
+      task: testTask,
+      taskOptional: true,
+    })
     await pollProductionRelease(
       config.productionPoll,
-      () => runCommand(session, 'production_release', config.commands.productionRelease, context, true),
+      () => runCommand(session, 'production_release', config.commands.productionRelease, context, true, productionTarget),
       (ms) => delay(session, ms),
       (attempt) => {
         getStep(session, 'production_release').detail = `第 ${attempt}/${config.productionPoll.maxAttempts} 次尝试`
@@ -922,7 +993,7 @@ export function registerDeploymentRoutes(app: Express, configPath: string, owner
         config: {
           targetBranch: config.targetBranch,
           testEnvironment: config.display.testEnvironment,
-          testTask: config.display.testTask,
+          testTask: resolveTestTask(config, repository, ownerAccess),
           productionEnvironment: config.display.productionEnvironment,
           releaseErrorRetrySeconds: Math.round(config.releaseErrorRetry.intervalMs / 1000),
           productionIntervalSeconds: Math.round(config.productionPoll.intervalMs / 1000),

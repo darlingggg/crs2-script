@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import express from 'express'
 import { parseProjectOwners, pollProductionRelease, registerDeploymentRoutes, resolveMergeReviewer, resolveProjectOwners, retryRelease, runCommand, validateWorkflowConfig } from './deployment.ts'
+import { createReleaseInteraction } from './release-prompts.ts'
 
 test('resolves git usernames embedded by newer crs2 owner output', () => {
   const output = [
@@ -137,6 +138,54 @@ test('release succeeds immediately without waiting or retrying', async () => {
   assert.deepEqual(waits, [])
 })
 
+for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wrong-environment', 'missing-task']) {
+  test(`checks release selections using terminal redraws (${variant})`, () => {
+    const production = variant === 'production'
+    const environment = production ? '国内(PROD)' : '国内(测试)'
+    const interaction = createReleaseInteraction({
+      environment,
+      task: 'tbox-prod',
+      taskOptional: production,
+    }, () => {})
+    const confirmation = '? 确认发布 (Y/n)'
+    const taskPrompt = '请选择你需要发版的任务'
+    const capture = (frame: string) => {
+      // Include the cursor-position and erase-character sequences emitted by ConPTY.
+      interaction.capture('\x1b[2;1H\x1b[K')
+      interaction.capture(frame + '\x1b[21X\x1b[21C')
+      return interaction.nextInput()
+    }
+
+    assert.equal(capture('? 请选择环境 ↑↓ 移动\r\n❯ 海外(PROD)\r\n  ' + environment), '\x1b[B')
+    assert.equal(capture('? 请选择环境 ↑↓ 移动\r\n  海外(PROD)\r\n❯ ' + environment), '\r')
+    const environmentEcho = '? 请选择环境 ' + environment + '\x1b[9X\r\n'
+    if (production) {
+      assert.equal(capture(environmentEcho + confirmation), 'y\r')
+    } else if (variant === 'wrong-environment') {
+      assert.throws(() => capture('? 请选择环境 海外(PROD)\r\n' + confirmation), /回显为「海外\(PROD\)」/)
+    } else if (variant === 'missing-task') {
+      assert.throws(() => capture(environmentEcho + confirmation), /未核验「tbox-prod」/)
+    } else {
+      const menu = '? ' + taskPrompt + ' ↑↓ 移动\r\n'
+      const task = variant === 'missing' ? 'tbox-prod-legacy' : 'tbox-prod'
+      assert.equal(capture(environmentEcho + menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test'), '\x1b[B')
+      assert.equal(capture(menu + '❯ tbox-pre\r\n  ' + task + '\r\n  tbox-test'), '\x1b[B')
+      assert.equal(capture(menu + '  tbox-pre\r\n❯ ' + task + '\r\n  tbox-test'), variant === 'missing' ? '\x1b[B' : '\r')
+      if (variant === 'missing') {
+        assert.throws(() => capture(menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test'), /找不到「tbox-prod」/)
+      } else if (variant === 'wrong-echo') {
+        interaction.capture('? ' + taskPrompt + ' tbox-prod')
+        assert.equal(interaction.nextInput(), undefined)
+        interaction.capture('-legacy\r\n' + confirmation)
+        assert.throws(() => interaction.nextInput(), /回显为「tbox-prod-legacy」/)
+      } else {
+        assert.equal(capture('? ' + taskPrompt + ' tbox-prod\r\n' + confirmation), 'y\r')
+      }
+    }
+    assert.equal(interaction.submitted, production || variant === 'reordered')
+  })
+}
+
 test('release retries once after 15 seconds and stops after a second failure', async () => {
   const attempts: number[] = []
   const waits: number[] = []
@@ -235,7 +284,12 @@ test('saves validated workflow config through the API', async () => {
   const app = express()
   app.use(express.json())
   registerDeploymentRoutes(app, configPath, ownerMapPath, {
-    inspectRepository: async () => ({ isGitRepository: false }),
+    inspectRepository: async () => ({
+      isGitRepository: true,
+      root: directory,
+      branch: 'master',
+      remote: 'git@git.example.com:team/tbox-taoma.git',
+    }),
     syncPackageOwner: async () => ({ changed: false, message: '' }),
   })
   const server = app.listen(0, '127.0.0.1')
@@ -243,6 +297,10 @@ test('saves validated workflow config through the API', async () => {
 
   try {
     const port = (server.address() as AddressInfo).port
+    const prefill = await fetch(`http://127.0.0.1:${port}/api/deployment/prefill?path=${encodeURIComponent(directory)}`)
+    assert.equal(prefill.status, 200)
+    assert.equal((await prefill.json()).config.testTask, 'tbox-prod')
+
     const updated = structuredClone(original)
     updated.display.testTask = 'config-api-test'
     const response = await fetch(`http://127.0.0.1:${port}/api/deployment/config`, {
