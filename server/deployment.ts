@@ -5,7 +5,7 @@ import { basename } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { Express, Request, Response } from 'express'
 import * as pty from 'node-pty'
-import { createReleaseInteraction, ReleaseSelectionFailure, type ReleaseTarget } from './release-prompts.ts'
+import { createReleaseInteraction, releaseTerminalSize, ReleaseSelectionFailure, type ReleaseTarget } from './release-prompts.ts'
 
 type RepositoryInfo = {
   isGitRepository: boolean
@@ -381,6 +381,7 @@ export function runCommand(
     let settled = false
     const responseTimers: NodeJS.Timeout[] = []
     let releaseTimer: NodeJS.Timeout | undefined
+    let releasePromptTimeout: NodeJS.Timeout | undefined
     const release = releaseTarget && createReleaseInteraction(releaseTarget, (message) => addLog(session, stepId, message))
     let writeInput: (value: string) => void = () => undefined
     let writeReleaseInput: (value: string) => void = () => undefined
@@ -389,7 +390,18 @@ export function runCommand(
       outputFailure = error
       responseTimers.forEach(clearTimeout)
       clearTimeout(releaseTimer)
+      clearTimeout(releasePromptTimeout)
       if (session.child) terminateChild(session.child)
+    }
+
+    const waitForReleasePrompt = () => {
+      clearTimeout(releasePromptTimeout)
+      releasePromptTimeout = setTimeout(() => {
+        if (session.cancelled || settled || release?.submitted) return
+        abort(new ReleaseSelectionFailure(
+          `等待 crs2 发布菜单或回显超时，未确认发布「${releaseTarget?.environment} / ${releaseTarget?.task}」，请查看交互日志`,
+        ))
+      }, 60_000)
     }
 
     let responseIndex = 0
@@ -430,18 +442,24 @@ export function runCommand(
       }
       if (outputFailure) return
       if (release && !release.submitted) {
-        release.capture(raw)
         clearTimeout(releaseTimer)
-        // Coalesce fragmented terminal redraws before reading the highlighted choice.
-        releaseTimer = setTimeout(() => {
-          if (session.cancelled || timedOut || settled) return
-          try {
-            const input = release.nextInput()
-            if (input) writeReleaseInput(input)
-          } catch (error) {
-            abort(error instanceof Error ? error : new ReleaseSelectionFailure(String(error)))
-          }
-        }, 100)
+        release.capture(raw, () => {
+          if (settled || outputFailure) return
+          clearTimeout(releaseTimer)
+          // Coalesce fragmented terminal redraws before reading the highlighted choice.
+          releaseTimer = setTimeout(() => {
+            if (session.cancelled || timedOut || settled || outputFailure) return
+            try {
+              const input = release.nextInput()
+              if (!input) return
+              if (release.submitted) clearTimeout(releasePromptTimeout)
+              else waitForReleasePrompt()
+              writeReleaseInput(input)
+            } catch (error) {
+              abort(error instanceof Error ? error : new ReleaseSelectionFailure(String(error)))
+            }
+          }, 100)
+        })
       } else {
         scheduleNextResponse()
       }
@@ -458,6 +476,8 @@ export function runCommand(
       clearTimeout(timeout)
       responseTimers.forEach(clearTimeout)
       clearTimeout(releaseTimer)
+      clearTimeout(releasePromptTimeout)
+      release?.dispose()
       session.child = undefined
       if (session.cancelled) return reject(new DeploymentCancelled('部署已取消'))
       if (outputFailure) return reject(outputFailure)
@@ -474,6 +494,8 @@ export function runCommand(
       clearTimeout(timeout)
       responseTimers.forEach(clearTimeout)
       clearTimeout(releaseTimer)
+      clearTimeout(releasePromptTimeout)
+      release?.dispose()
       session.child = undefined
       reject(error)
     }
@@ -482,8 +504,7 @@ export function runCommand(
       try {
         const terminal = pty.spawn(program, processArgs, {
           name: 'xterm-256color',
-          cols: 120,
-          rows: 30,
+          ...releaseTerminalSize,
           cwd: session.path,
           env: { ...process.env, FORCE_COLOR: '0', TERM: 'xterm-256color' },
           useConpty: process.platform === 'win32',
@@ -493,6 +514,7 @@ export function runCommand(
         writeReleaseInput = (value) => terminal.write(value)
         terminal.onData((data) => capture(data, 'info'))
         terminal.onExit(({ exitCode }) => finish(exitCode))
+        if (release) waitForReleasePrompt()
         scheduleNextResponse()
       } catch (error) {
         failToStart(error)

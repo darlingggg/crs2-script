@@ -138,8 +138,22 @@ test('release succeeds immediately without waiting or retrying', async () => {
   assert.deepEqual(waits, [])
 })
 
+test('recognizes the environment after the ConPTY window title and a partial redraw', async (t) => {
+  const interaction = createReleaseInteraction({ environment: '国内(测试)', task: 'tbox-prod', taskOptional: false }, () => {})
+  t.after(() => interaction.dispose())
+  const write = (chunk: string) => new Promise<void>((resolve) => interaction.capture(chunk, resolve))
+
+  // Initial output captured from the Windows crs2 environment prompt.
+  await write('\x1b[2J\x1b[m\x1b[H\x1b]0;C:\\Windows\\system32\\cmd.exe ')
+  await write('\x07\x1b[?25h? 请选择环境 ↑↓ 移动  \r\n❯ 国内(预发)\x1b[10X\r\n  国内(测试)\x1b[10X\r\n  国内(PROD)\x1b[10X\x1b[?25l')
+  assert.equal(interaction.nextInput(), '\x1b[B')
+  // ConPTY can redraw just the focus marks without printing the menu again.
+  await write('\x1b[2;1H \x1b[3;1H❯')
+  assert.equal(interaction.nextInput(), '\r')
+})
+
 for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wrong-environment', 'missing-task']) {
-  test(`checks release selections using terminal redraws (${variant})`, () => {
+  test(`checks release selections using terminal redraws (${variant})`, async (t) => {
     const production = variant === 'production'
     const environment = production ? '国内(PROD)' : '国内(测试)'
     const interaction = createReleaseInteraction({
@@ -147,39 +161,39 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
       task: 'tbox-prod',
       taskOptional: production,
     }, () => {})
+    t.after(() => interaction.dispose())
     const confirmation = '? 确认发布 (Y/n)'
     const taskPrompt = '请选择你需要发版的任务'
-    const capture = (frame: string) => {
-      // Include the cursor-position and erase-character sequences emitted by ConPTY.
-      interaction.capture('\x1b[2;1H\x1b[K')
-      interaction.capture(frame + '\x1b[21X\x1b[21C')
+    const write = (chunk: string) => new Promise<void>((resolve) => interaction.capture(chunk, resolve))
+    const capture = async (frame: string) => {
+      await write('\x1b[2J\x1b[H' + frame + '\x1b[21X\x1b[21C')
       return interaction.nextInput()
     }
 
-    assert.equal(capture('? 请选择环境 ↑↓ 移动\r\n❯ 海外(PROD)\r\n  ' + environment), '\x1b[B')
-    assert.equal(capture('? 请选择环境 ↑↓ 移动\r\n  海外(PROD)\r\n❯ ' + environment), '\r')
+    assert.equal(await capture('? 请选择环境 ↑↓ 移动\r\n❯ 海外(PROD)\r\n  ' + environment), '\x1b[B')
+    assert.equal(await capture('? 请选择环境 ↑↓ 移动\r\n  海外(PROD)\r\n❯ ' + environment), '\r')
     const environmentEcho = '? 请选择环境 ' + environment + '\x1b[9X\r\n'
     if (production) {
-      assert.equal(capture(environmentEcho + confirmation), 'y\r')
+      assert.equal(await capture(environmentEcho + confirmation), 'y\r')
     } else if (variant === 'wrong-environment') {
-      assert.throws(() => capture('? 请选择环境 海外(PROD)\r\n' + confirmation), /回显为「海外\(PROD\)」/)
+      await assert.rejects(capture('? 请选择环境 海外(PROD)\r\n' + confirmation), /回显为「海外\(PROD\)」/)
     } else if (variant === 'missing-task') {
-      assert.throws(() => capture(environmentEcho + confirmation), /未核验「tbox-prod」/)
+      await assert.rejects(capture(environmentEcho + confirmation), /未核验「tbox-prod」/)
     } else {
       const menu = '? ' + taskPrompt + ' ↑↓ 移动\r\n'
       const task = variant === 'missing' ? 'tbox-prod-legacy' : 'tbox-prod'
-      assert.equal(capture(environmentEcho + menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test'), '\x1b[B')
-      assert.equal(capture(menu + '❯ tbox-pre\r\n  ' + task + '\r\n  tbox-test'), '\x1b[B')
-      assert.equal(capture(menu + '  tbox-pre\r\n❯ ' + task + '\r\n  tbox-test'), variant === 'missing' ? '\x1b[B' : '\r')
+      assert.equal(await capture(environmentEcho + menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test'), '\x1b[B')
+      assert.equal(await capture(menu + '❯ tbox-pre\r\n  ' + task + '\r\n  tbox-test'), '\x1b[B')
+      assert.equal(await capture(menu + '  tbox-pre\r\n❯ ' + task + '\r\n  tbox-test'), variant === 'missing' ? '\x1b[B' : '\r')
       if (variant === 'missing') {
-        assert.throws(() => capture(menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test'), /找不到「tbox-prod」/)
+        await assert.rejects(capture(menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test'), /找不到「tbox-prod」/)
       } else if (variant === 'wrong-echo') {
-        interaction.capture('? ' + taskPrompt + ' tbox-prod')
+        await write('\x1b[2J\x1b[H? ' + taskPrompt + ' tbox-prod')
         assert.equal(interaction.nextInput(), undefined)
-        interaction.capture('-legacy\r\n' + confirmation)
+        await write('-legacy\r\n' + confirmation)
         assert.throws(() => interaction.nextInput(), /回显为「tbox-prod-legacy」/)
       } else {
-        assert.equal(capture('? ' + taskPrompt + ' tbox-prod\r\n' + confirmation), 'y\r')
+        assert.equal(await capture('? ' + taskPrompt + ' tbox-prod\r\n' + confirmation), 'y\r')
       }
     }
     assert.equal(interaction.submitted, production || variant === 'reordered')

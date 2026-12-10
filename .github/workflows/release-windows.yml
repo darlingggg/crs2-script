@@ -45,9 +45,12 @@ jobs:
         shell: pwsh
         run: |
           $packageVersion = node -p "require('./package.json').version"
-          gh release create $env:GITHUB_REF_NAME `
-            --title $packageVersion `
-            --notes "Launchline $packageVersion Windows release"
+          $notesPath = "release-notes/$env:GITHUB_REF_NAME.md"
+          if (Test-Path -LiteralPath $notesPath) {
+            gh release create $env:GITHUB_REF_NAME --title $packageVersion --notes-file $notesPath
+          } else {
+            gh release create $env:GITHUB_REF_NAME --title $packageVersion --notes "Launchline $packageVersion Windows release"
+          }
 
       - name: Build and publish release
         run: pnpm release:win

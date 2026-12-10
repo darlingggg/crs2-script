@@ -1,4 +1,4 @@
-import { stripVTControlCharacters } from 'node:util'
+import xterm from '@xterm/headless'
 
 export type ReleaseTarget = {
   environment: string
@@ -11,23 +11,29 @@ export class ReleaseSelectionFailure extends Error {}
 const environmentPrompt = '请选择环境'
 const taskPrompt = '请选择你需要发版的任务'
 
+export const releaseTerminalSize = { cols: 120, rows: 30 }
+
 export function createReleaseInteraction(target: ReleaseTarget, log: (message: string) => void) {
+  const terminal = new xterm.Terminal({ ...releaseTerminalSize, allowProposedApi: true, scrollback: 100 })
   let stage: 'environment' | 'task' | 'confirm' | 'submitted' = 'environment'
   let awaitingAnswer = false
-  let buffer = ''
+  let lastFocus: string | undefined
   const visited = new Set<string>()
 
   return {
-    capture(chunk: string) {
-      buffer += chunk
+    capture(chunk: string, onParsed: () => void) {
+      terminal.write(chunk, onParsed)
+    },
+    dispose() {
+      terminal.dispose()
     },
     nextInput(): string | undefined {
-      // Inquirer and ConPTY both rewrite prompt lines. Node's ANSI stripper
-      // leaves the X from ConPTY's erase-character sequence behind.
-      const lines = stripVTControlCharacters(buffer
-        .replace(/\x1b\[\d*X/g, '')
-        .replace(/\x1b\[(?:[\d;]*[FGHf]|2K)/g, '\n'))
-        .split(/[\r\n]+/).map((line) => line.trim()).reverse()
+      // ConPTY can repaint a portion of a line and prepend an OSC window title.
+      const screen = terminal.buffer.active
+      const lines: string[] = []
+      for (let row = screen.baseY + terminal.rows - 1; row >= 0; row -= 1) {
+        lines.push(screen.getLine(row)?.translateToString(true).trim() ?? '')
+      }
       const confirmIndex = lines.findIndex((line) => /^\?\s+.*\((?:Y\/n|y\/N|y\/n)\)$/.test(line))
       const findPrompt = (prompt: string) => lines.findIndex((line) =>
         /^[?✓✔√]\s+/.test(line) && line.slice(1).trimStart().startsWith(prompt),
@@ -52,6 +58,7 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
           }
           log(`已核验${isEnvironment ? '发布环境' : '发布任务'}「${expected}」`)
           awaitingAnswer = false
+          lastFocus = undefined
           visited.clear()
           stage = isEnvironment ? 'task' : 'confirm'
           continue
@@ -67,8 +74,7 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
         if (promptIndex < 0) return
         const focused = lines.slice(0, promptIndex)
           .find((line) => /^[❯›>]\s+/.test(line))?.slice(1).trim()
-        if (!focused) return
-        buffer = ''
+        if (!focused || lastFocus === focused) return
         if (focused === expected) {
           awaitingAnswer = true
           return '\r'
@@ -77,7 +83,8 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
           throw new ReleaseSelectionFailure(`${prompt}的列表中找不到「${expected}」`)
         }
         visited.add(focused)
-        return '\x1b[B'
+        lastFocus = focused
+        return terminal.modes.applicationCursorKeysMode ? '\x1bOB' : '\x1b[B'
       }
 
       if (stage === 'confirm' && confirmIndex >= 0) {

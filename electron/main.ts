@@ -34,11 +34,13 @@ let pendingOpenPath = ''
 let statusTimer: NodeJS.Timeout | undefined
 let updateTimer: NodeJS.Timeout | undefined
 let updateDownloading = false
-type DesktopUpdatePhase = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error'
+type DesktopUpdatePhase = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'check-error' | 'download-error'
 type DesktopUpdateState = {
   phase: DesktopUpdatePhase
+  supported: boolean
   currentVersion: string
   availableVersion?: string
+  releaseNotes?: string
   percent?: number
   message?: string
 }
@@ -49,7 +51,11 @@ type SavedProject = {
   developmentBranch: string
   lastPublishedAt: string
 }
-let updateState: DesktopUpdateState = { phase: 'idle', currentVersion: electronApp.getVersion() }
+let updateState: DesktopUpdateState = {
+  phase: 'idle',
+  supported: electronApp.isPackaged && process.platform === 'win32',
+  currentVersion: electronApp.getVersion(),
+}
 let checkForUpdates = async () => {}
 const previousStatuses = new Map<string, string>()
 const previewDeploymentCount = process.env.LAUNCHLINE_FLOATING_PREVIEW === '1' ? 1 : 0
@@ -295,7 +301,7 @@ function publishUpdateState(nextState: Partial<DesktopUpdateState>) {
 }
 
 async function downloadAvailableUpdate() {
-  if (updateDownloading || updateState.phase === 'downloaded') return
+  if (updateDownloading || !['available', 'download-error'].includes(updateState.phase)) return
   updateDownloading = true
   publishUpdateState({ phase: 'downloading', percent: 0, message: undefined })
   try {
@@ -304,7 +310,7 @@ async function downloadAvailableUpdate() {
     updateDownloading = false
     mainWindow?.setProgressBar(-1)
     const message = error instanceof Error ? error.message : '请稍后重试，或从 GitHub Releases 手动下载安装包。'
-    publishUpdateState({ phase: 'error', message })
+    publishUpdateState({ phase: 'download-error', message })
   }
 }
 
@@ -315,22 +321,25 @@ function installDownloadedUpdate() {
 }
 
 function configureAutoUpdater() {
-  if (!electronApp.isPackaged || process.platform !== 'win32') return
+  if (!updateState.supported) return
 
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.allowPrerelease = false
 
-  autoUpdater.on('checking-for-update', () => {
-    publishUpdateState({ phase: 'checking', percent: undefined, message: undefined })
-  })
-
-  autoUpdater.on('update-not-available', () => {
-    publishUpdateState({ phase: 'up-to-date', availableVersion: undefined, percent: undefined, message: undefined })
+  autoUpdater.on('update-not-available', (info) => {
+    const releaseNotes = info.version === updateState.currentVersion && typeof info.releaseNotes === 'string'
+      ? info.releaseNotes
+      : undefined
+    publishUpdateState({ phase: 'up-to-date', availableVersion: undefined, releaseNotes })
   })
 
   autoUpdater.on('update-available', (info) => {
-    publishUpdateState({ phase: 'available', availableVersion: info.version, percent: 0, message: undefined })
+    publishUpdateState({
+      phase: 'available',
+      availableVersion: info.version,
+      releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : undefined,
+    })
   })
 
   autoUpdater.on('download-progress', (progress) => {
@@ -347,18 +356,17 @@ function configureAutoUpdater() {
 
   autoUpdater.on('error', (error) => {
     console.error('[auto-update]', error)
-    if (!updateDownloading) publishUpdateState({ phase: 'error', message: error.message })
   })
 
   checkForUpdates = async () => {
     if (updateDownloading || updateState.phase === 'checking' || updateState.phase === 'downloaded') return
-    publishUpdateState({ phase: 'checking', percent: undefined, message: undefined })
+    publishUpdateState({ phase: 'checking', availableVersion: undefined, percent: undefined, message: undefined })
     try {
-      await autoUpdater.checkForUpdates()
+      const result = await autoUpdater.checkForUpdates()
+      if (!result) publishUpdateState({ phase: 'check-error', message: '暂时无法检查更新，请稍后重试。' })
     } catch (error) {
       const message = error instanceof Error ? error.message : '检查更新失败'
-      console.error('[auto-update]', error)
-      publishUpdateState({ phase: 'error', message })
+      publishUpdateState({ phase: 'check-error', message })
     }
   }
   void checkForUpdates()

@@ -79,10 +79,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .version { font-family: 'DM Mono', monospace; border-left: 1px solid var(--line); padding-left: 14px; }
 .update-status { min-width: 90px; height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--blue); font: 500 10px 'DM Mono', 'Microsoft YaHei', monospace; white-space: nowrap; }
 .update-status.up-to-date { color: var(--green); }
-.update-status.error { color: var(--orange); }
+.update-status.check-error, .update-status.download-error { color: var(--orange); }
+.update-status > span:not(.update-progress) { display: inline-flex; align-items: center; gap: 5px; }
 .update-status button { height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid #b8c7cb; border-radius: 4px; background: #f4f9fa; color: var(--blue); cursor: pointer; font: inherit; }
 .update-status.downloaded button { border-color: #9ec3ae; background: var(--green-soft); color: var(--green); }
-.update-status.error button { border-color: #e3b49d; background: var(--orange-soft); color: var(--orange); }
+.update-status.download-error button { border-color: #e3b49d; background: var(--orange-soft); color: var(--orange); }
 .update-status button:hover { filter: brightness(0.97); }
 .update-progress { width: 64px; height: 4px; overflow: hidden; border-radius: 2px; background: #d9e4e6; }
 .update-progress i { display: block; height: 100%; border-radius: inherit; background: var(--blue); transition: width 180ms ease; }
@@ -563,7 +564,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .update-dialog-title { display: flex; align-items: center; gap: 12px; }
 .update-dialog-title > span { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 5px; background: #e8f1f3; color: var(--blue); }
 .update-dialog-title > span.downloaded { background: var(--green-soft); color: var(--green); }
-.update-dialog-title > span.error { background: var(--orange-soft); color: var(--orange); }
+.update-dialog-title > span.download-error { background: var(--orange-soft); color: var(--orange); }
 .update-dialog-title > div { display: flex; flex-direction: column; gap: 3px; }
 .update-dialog-title small { color: var(--blue); font: 500 8px 'DM Mono', monospace; }
 .update-dialog-title h2 { margin: 0; font: 600 19px 'Space Grotesk', 'Microsoft YaHei', sans-serif; letter-spacing: 0; }
@@ -573,8 +574,13 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .update-version-route > span:last-child { text-align: right; }
 .update-version-route small { color: var(--muted); font-size: 9px; }
 .update-version-route strong { color: var(--ink); font: 500 15px 'DM Mono', monospace; }
+.update-version-route.current-only { grid-template-columns: 1fr; }
+.update-version-route.current-only > span { text-align: left; }
 .update-version-route > svg { color: var(--blue); }
 .update-dialog-body p { margin: 17px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.update-release-notes { margin-top: 16px; padding: 12px 14px; max-height: 32vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px; }
+.update-release-notes h3 { margin: 0 0 6px; color: var(--ink); font-size: 12px; }
+.update-release-notes p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .update-download-heading { margin: 20px 0 8px; display: flex; justify-content: space-between; align-items: center; color: var(--graphite); font-size: 11px; }
 .update-download-heading strong { color: var(--blue); font: 500 12px 'DM Mono', monospace; }
 .update-download-track { height: 10px; overflow: hidden; border-radius: 3px; background: #dce5e6; }

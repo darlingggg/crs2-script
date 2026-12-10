@@ -29,9 +29,11 @@ type SavedProjectRecord = {
 }
 
 type DesktopUpdateState = {
-  phase: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error'
+  phase: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'check-error' | 'download-error'
+  supported: boolean
   currentVersion: string
   availableVersion?: string
+  releaseNotes?: string
   percent?: number
   message?: string
 }
