@@ -1903,7 +1903,7 @@ onBeforeUnmount(() => {
                 <label class="ai-title-choice">
                   <input v-model="deploymentForm.useCrsAiTitle" type="checkbox" />
                   <span class="checkbox-ui"><Check :size="11" /></span>
-                  优先使用 crs2 AI
+                  优先使用 crs AI
                 </label>
               </div>
               <input
@@ -1912,7 +1912,7 @@ onBeforeUnmount(() => {
                 maxlength="300"
                 :disabled="deploymentForm.useCrsAiTitle"
                 :required="!deploymentForm.useCrsAiTitle"
-                :placeholder="deploymentForm.useCrsAiTitle ? '由 crs2 AI 生成' : 'feat(scope): 完善合并内容'"
+                :placeholder="deploymentForm.useCrsAiTitle ? '由 crs AI 生成' : 'feat(scope): 完善合并内容'"
               />
               <small class="field-note">
                 {{ deploymentForm.useCrsAiTitle ? '执行合并时接受框架生成标题并在日志中回显；关闭 AI 后使用此处内容。' : '将直接使用此 Angular 风格标题。' }}

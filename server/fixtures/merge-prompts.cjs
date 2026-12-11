@@ -1,4 +1,4 @@
-// Local prompt simulation only: never calls crs2, Git, or deployment services.
+// Local prompt simulation only: never calls crs, Git, or deployment services.
 const readline = require('node:readline')
 
 const variant = process.argv[2] || 'current'

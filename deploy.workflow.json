@@ -64,7 +64,7 @@
     },
     "merge": {
       "label": "创建并合并代码",
-      "program": "crs2",
+      "program": "crs",
       "args": ["em", "--reviewer={{mergeReviewer}}"],
       "interactive": true,
       "responses": [
@@ -100,14 +100,14 @@
     },
     "testRelease": {
       "label": "发布国内测试",
-      "program": "crs2",
+      "program": "crs",
       "args": ["er"],
       "interactive": true,
       "timeoutMs": 600000
     },
     "productionRelease": {
       "label": "发布国内生产",
-      "program": "crs2",
+      "program": "crs",
       "args": ["er"],
       "interactive": true,
       "timeoutMs": 300000

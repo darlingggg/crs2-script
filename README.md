@@ -25,14 +25,14 @@
 
 ## 一键部署流程
 
-部署命令、参数、交互回答、超时和轮询次数都位于 `deploy.workflow.json`，服务会在每次启动部署任务时重新读取该文件。带有 `interactive: true` 的命令通过系统伪终端运行，可以正常响应 `crs2` 的交互式问题。
+部署命令、参数、交互回答、超时和轮询次数都位于 `deploy.workflow.json`，服务会在每次启动部署任务时重新读取该文件。带有 `interactive: true` 的命令通过系统伪终端运行，可以正常响应 `crs` 的交互式问题。
 
 默认顺序：
 
 1. 按部署选项更新子包和 package owner
 2. 工作区有改动时使用用户填写的信息提交；工作区干净时无需填写，部署选项产生的新改动使用配置中的默认信息
 3. 执行 `git fetch origin --prune` 并推送当前分支
-4. 普通开发分支执行 `crs2 em` 创建合并；遇到 GitLab 分支同步延迟时每 10 秒重试，最多执行 3 次
+4. 普通开发分支执行 `crs em` 创建合并；遇到 GitLab 分支同步延迟时每 10 秒重试，最多执行 3 次
 5. 普通开发分支切换 `master`，轮询 `git pull` 直到包含来源分支提交；`directReleaseBranches` 中的分支跳过第 4、5 步
 6. 执行国内测试环境发布，使用项目配置的任务名称
 7. 每分钟尝试一次国内生产发布，最多 10 次
@@ -41,29 +41,29 @@
 
 部署任务在本地服务后台运行，界面每秒读取一次步骤和日志状态，并支持取消当前任务。
 
-部署确认前会在项目根目录执行 `crs2 show project --showOwner`。中文 Owner 与 Git 用户名的对应关系维护在 `project-owner-map.json`；当前 Git 用户不是 Owner 时必须选择审核人，界面会提示通知该审核人，旧版 `crs2 em` 出现审核人选择问题时会选择同一个人。
+部署确认前会在项目根目录执行 `crs show project --showOwner`。中文 Owner 与 Git 用户名的对应关系维护在 `project-owner-map.json`；当前 Git 用户不是 Owner 时必须选择审核人，界面会提示通知该审核人，旧版 `crs em` 出现审核人选择问题时会选择同一个人。
 
-`crs2 em` 通过 `--reviewer` 明确指定主评审人：当前仓库 Git 用户是 Owner 时，按 `project-owner-map.json` 或 Owner 输出中的 Git 用户名找到对应中文姓名；非 Owner 时使用部署窗口选择的审核人。CLI 会按身份匹配候选人，不依赖 CRS 登录账号或列表默认行。等待标题提示后，应用再单独回车接受 AI 标题；新版未开启 AI PR 时的人工描述提示也会自动填写 Merge 描述。
+`crs em` 通过 `--reviewer` 明确指定主评审人：当前仓库 Git 用户是 Owner 时，按 `project-owner-map.json` 或 Owner 输出中的 Git 用户名找到对应中文姓名；非 Owner 时使用部署窗口选择的审核人。CLI 会按身份匹配候选人，不依赖 CRS 登录账号或列表默认行。等待标题提示后，应用再单独回车接受 AI 标题；新版未开启 AI PR 时的人工描述提示也会自动填写 Merge 描述。
 
-Merge 标题默认接受 `crs2 em` 内置 AI 生成的默认值，无需填写，生成内容会在实时命令日志中回显。关闭“优先使用 crs2 AI”后才要求填写 Angular 风格标题；Merge 描述始终可选。
+Merge 标题默认接受 `crs em` 内置 AI 生成的默认值，无需填写，生成内容会在实时命令日志中回显。关闭“优先使用 crs AI”后才要求填写 Angular 风格标题；Merge 描述始终可选。
 
-测试和生产发布都使用交互式命令 `crs2 er`。应用按名称选择环境和任务，核对 CLI 回显后才确认发布。测试使用“国内(测试)”，生产使用“国内(PROD)”。生产出现任务选择时，也使用对应项目的任务名称。目标缺失或回显不一致会终止部署。
+测试和生产发布都使用交互式命令 `crs er`。应用按名称选择环境和任务，核对 CLI 回显后才确认发布。测试使用“国内(测试)”，生产使用“国内(PROD)”。生产出现任务选择时，也使用对应项目的任务名称。目标缺失或回显不一致会终止部署。
 
 ### JSON 流程配置
 
 流程配置集中在 `deploy.workflow.json`，安装版对应应用 `resources` 目录中的同名文件。服务会在每次打开部署确认窗口和启动部署任务时重新读取，因此修改后无需重新构建或修改源码。
 
-应用顶部的“流程配置”可直接载入、编辑、格式化并保存完整 JSON。保存前会校验所有核心命令、交互回答和轮询字段，无效配置不会覆盖当前文件。
+应用顶部的“流程配置”可直接载入、编辑、格式化并保存完整 JSON。保存前会校验所有核心命令、交互回答和轮询字段，无效配置不会覆盖当前文件。旧配置中的 `crs2` 命令会自动迁移为 `crs`。
 
-- `directReleaseBranches`：允许跳过 Owner 检查、`crs2 em` 和合并同步，直接进入测试/生产发布的分支列表，默认包含 `master`
+- `directReleaseBranches`：允许跳过 Owner 检查、`crs em` 和合并同步，直接进入测试/生产发布的分支列表，默认包含 `master`
 - `commands.*`：命令、参数、超时和交互回答
 - `display.testTasksByProject` 配置项目的发版任务，例如 `tbox-taoma` 使用 `tbox-prod`。没有项目配置时使用 `display.testTask`，默认为 `mtat-prod`。
-- `commands.merge.responses`：`crs2 em` 的问答顺序；`prompt` 是问题中稳定的一段文本，`value` 是自动输入内容，`optional` 可兼容不同 CLI 版本
+- `commands.merge.responses`：`crs em` 的问答顺序；`prompt` 是问题中稳定的一段文本，`value` 是自动输入内容，`optional` 可兼容不同 CLI 版本
 - `commands.merge.args` 中的 `--reviewer={{mergeReviewer}}`：使用 Git 用户映射后的评审人身份，匹配失败时由 CLI 报错，避免误用默认行；自定义过流程配置时请保留此参数
 - `mergeRetry`、`mergePoll`、`productionPoll`：合并重试、同步轮询和生产发布轮询策略
 - `releaseErrorRetry`：测试发布命令报错后的重试策略
 
-新版 `crs2 em` 增加的 AI PR 评审、记住选择和补充评审信息三个问题，默认都在 `commands.merge.responses` 中回答 `no`。以后 CLI 增删问题时只需调整这一数组。
+新版 `crs em` 增加的 AI PR 评审、记住选择和补充评审信息三个问题，默认都在 `commands.merge.responses` 中回答 `no`。以后 CLI 增删问题时只需调整这一数组。
 
 ## 运行
 
@@ -127,7 +127,7 @@ git push origin main --follow-tags
 
 `0.1.0` 没有自动更新模块，需要手动安装一次最新版本。从 `0.1.1` 开始，后续版本会自动提示更新。Windows 代码签名尚未配置，因此系统仍可能显示未知发布者提示；正式分发前建议配置代码签名证书。
 
-从 Finder 启动时，应用会读取用户登录 shell 的 `PATH`，以便使用终端中安装的 `git` 和 `crs2`。未签名的本地构建首次打开时仍可能需要在“系统设置 > 隐私与安全性”中确认。
+从 Finder 启动时，应用会读取用户登录 shell 的 `PATH`，以便使用终端中安装的 `git` 和 `crs`。未签名的本地构建首次打开时仍可能需要在“系统设置 > 隐私与安全性”中确认。
 
 ## 当前边界
 

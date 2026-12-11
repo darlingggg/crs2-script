@@ -9,7 +9,7 @@ import express from 'express'
 import { parseProjectOwners, pollProductionRelease, registerDeploymentRoutes, resolveMergeReviewer, resolveProjectOwners, retryRelease, runCommand, validateWorkflowConfig } from './deployment.ts'
 import { createReleaseInteraction } from './release-prompts.ts'
 
-test('resolves git usernames embedded by newer crs2 owner output', () => {
+test('resolves git usernames embedded by newer crs owner output', () => {
   const output = [
     '| 项目名 | Owner |',
     '| mt-web | junliang.huang(黄俊良), junyu.hou(侯俊宇), bo.yao(姚博) |',
@@ -55,6 +55,9 @@ test('resolves merge reviewer from the existing Git user mapping', async () => {
 test('validates the editable workflow config', async () => {
   const config = JSON.parse(await readFile(new URL('../deploy.workflow.json', import.meta.url), 'utf8'))
   assert.equal(validateWorkflowConfig(config).targetBranch, 'master')
+  for (const name of ['merge', 'testRelease', 'productionRelease']) {
+    assert.equal(config.commands[name].program, 'crs')
+  }
 
   const invalid = structuredClone(config)
   delete invalid.commands.merge
@@ -83,7 +86,7 @@ for (const variant of ['current', 'manual-description', 'legacy', 'legacy-owner'
       args: [fileURLToPath(new URL('./fixtures/merge-prompts.cjs', import.meta.url)), variant, description],
       timeoutMs: 15000,
     }, {
-      // New crs2 already focuses the current user (third row): do not move it again.
+      // New crs already focuses the current user (third row): do not move it again.
       reviewerKeys: '\u001b[B\u001b[B',
       mergeTitleResponse: title,
       mergeDescription: description,
@@ -143,7 +146,7 @@ test('recognizes the environment after the ConPTY window title and a partial red
   t.after(() => interaction.dispose())
   const write = (chunk: string) => new Promise<void>((resolve) => interaction.capture(chunk, resolve))
 
-  // Initial output captured from the Windows crs2 environment prompt.
+  // Initial output captured from the Windows crs environment prompt.
   await write('\x1b[2J\x1b[m\x1b[H\x1b]0;C:\\Windows\\system32\\cmd.exe ')
   await write('\x07\x1b[?25h? 请选择环境 ↑↓ 移动  \r\n❯ 国内(预发)\x1b[10X\r\n  国内(测试)\x1b[10X\r\n  国内(PROD)\x1b[10X\x1b[?25l')
   assert.equal(interaction.nextInput(), '\x1b[B')
@@ -292,6 +295,9 @@ test('saves validated workflow config through the API', async () => {
   const configPath = join(directory, 'deploy.workflow.json')
   const ownerMapPath = join(directory, 'project-owner-map.json')
   const original = JSON.parse(await readFile(new URL('../deploy.workflow.json', import.meta.url), 'utf8'))
+  for (const name of ['merge', 'testRelease', 'productionRelease']) {
+    original.commands[name].program = 'crs2'
+  }
   await writeFile(configPath, JSON.stringify(original), 'utf8')
   await writeFile(ownerMapPath, '{}', 'utf8')
 
@@ -311,6 +317,12 @@ test('saves validated workflow config through the API', async () => {
 
   try {
     const port = (server.address() as AddressInfo).port
+    const loaded = await fetch(`http://127.0.0.1:${port}/api/deployment/config`)
+    assert.equal(loaded.status, 200)
+    const { config } = await loaded.json()
+    for (const name of ['merge', 'testRelease', 'productionRelease']) {
+      assert.deepEqual(config.commands[name], { ...original.commands[name], program: 'crs' })
+    }
     const prefill = await fetch(`http://127.0.0.1:${port}/api/deployment/prefill?path=${encodeURIComponent(directory)}`)
     assert.equal(prefill.status, 200)
     assert.equal((await prefill.json()).config.testTask, 'tbox-prod')
@@ -323,7 +335,9 @@ test('saves validated workflow config through the API', async () => {
       body: JSON.stringify({ config: updated }),
     })
     assert.equal(response.status, 200)
-    assert.equal(JSON.parse(await readFile(configPath, 'utf8')).display.testTask, 'config-api-test')
+    const saved = JSON.parse(await readFile(configPath, 'utf8'))
+    assert.equal(saved.display.testTask, 'config-api-test')
+    assert.deepEqual(saved.commands, config.commands)
 
     const invalidResponse = await fetch(`http://127.0.0.1:${port}/api/deployment/config`, {
       method: 'PUT',

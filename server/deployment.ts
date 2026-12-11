@@ -258,6 +258,7 @@ export function validateWorkflowConfig(value: unknown): WorkflowConfig {
   }
 
   if (!isRecord(value.commands)) throw new DeploymentFailure('commands 配置不完整')
+  const commands = { ...value.commands }
   const requiredCommands = [
     'submodules',
     'stage',
@@ -272,7 +273,7 @@ export function validateWorkflowConfig(value: unknown): WorkflowConfig {
     'productionRelease',
   ]
   for (const commandName of requiredCommands) {
-    const command = value.commands[commandName]
+    const command = commands[commandName]
     if (!isRecord(command)) throw new DeploymentFailure(`commands.${commandName} 配置不完整`)
     requireText(command.label, `commands.${commandName}.label`)
     requireText(command.program, `commands.${commandName}.program`)
@@ -298,9 +299,10 @@ export function validateWorkflowConfig(value: unknown): WorkflowConfig {
         }
       })
     }
+    if (command.program === 'crs2') commands[commandName] = { ...command, program: 'crs' }
   }
 
-  return value as unknown as WorkflowConfig
+  return { ...value, commands } as unknown as WorkflowConfig
 }
 
 async function loadConfig(configPath: string): Promise<WorkflowConfig> {
@@ -323,7 +325,7 @@ function resolveTestTask(config: WorkflowConfig, repository: RepositoryInfo | un
 }
 
 function crsReleaseTarget(command: CommandConfig, target: ReleaseTarget) {
-  if (command.program === 'crs2' && command.interactive
+  if (command.program === 'crs' && command.interactive
     && (command.args[0] === 'er' || (command.args[0] === 'exec' && command.args[1] === 'release'))) {
     return target
   }
@@ -399,7 +401,7 @@ export function runCommand(
       releasePromptTimeout = setTimeout(() => {
         if (session.cancelled || settled || release?.submitted) return
         abort(new ReleaseSelectionFailure(
-          `等待 crs2 发布菜单或回显超时，未确认发布「${releaseTarget?.environment} / ${releaseTarget?.task}」，请查看交互日志`,
+          `等待 crs 发布菜单或回显超时，未确认发布「${releaseTarget?.environment} / ${releaseTarget?.task}」，请查看交互日志`,
         ))
       }, 60_000)
     }
@@ -691,7 +693,7 @@ export function parseProjectOwners(output: string) {
     const owners = cells[1].split(/[,，、]/).map((name) => name.trim()).filter(Boolean)
     if (cells[0] && owners.length) return { projectName: cells[0], owners }
   }
-  throw new DeploymentFailure('无法解析 crs2 show project --showOwner 的 Owner 信息')
+  throw new DeploymentFailure('无法解析 crs show project --showOwner 的 Owner 信息')
 }
 
 export function resolveProjectOwners(rawOwners: string[], ownerMap: Record<string, unknown>) {
@@ -723,7 +725,7 @@ export function resolveProjectOwners(rawOwners: string[], ownerMap: Record<strin
 
 async function inspectOwnerAccess(path: string, gitUserName: string, ownerMapPath: string): Promise<OwnerAccess> {
   const [command, mapContents] = await Promise.all([
-    commandResult(path, 'crs2 show project --showOwner'),
+    commandResult(path, 'crs show project --showOwner'),
     readFile(ownerMapPath, 'utf8'),
   ])
   if (command.exitCode !== 0) {
@@ -849,7 +851,7 @@ async function executeDeployment(
         addLog(session, 'merge', `当前 Git 用户 ${ownerAccess.currentGitUser || '未配置'} 不是项目 Owner；已选择 ${reviewer.displayName} 作为审核人，请通知其进行合并分支`)
       }
       if (input.useCrsAiTitle) {
-        addLog(session, 'merge', 'crs2 AI 将生成 Merge 标题，生成内容会在命令输出中回显')
+        addLog(session, 'merge', 'crs AI 将生成 Merge 标题，生成内容会在命令输出中回显')
       }
       let mergeSucceeded = false
       for (let attempt = 1; attempt <= config.mergeRetry.maxAttempts; attempt += 1) {
@@ -871,7 +873,7 @@ async function executeDeployment(
         await delay(session, config.mergeRetry.intervalMs)
       }
       if (!mergeSucceeded) throw new DeploymentFailure('创建并合并代码失败')
-      finishStep(session, 'merge', input.useCrsAiTitle ? '合并请求已提交，标题由 crs2 AI 生成' : '合并请求已提交')
+      finishStep(session, 'merge', input.useCrsAiTitle ? '合并请求已提交，标题由 crs AI 生成' : '合并请求已提交')
 
       startStep(session, 'merge_sync')
       const switchResult = await runCommand(session, 'merge_sync', config.commands.switchTarget, context)
@@ -1072,7 +1074,7 @@ export function registerDeploymentRoutes(app: Express, configPath: string, owner
         return sendError(response, 400, `分支 ${repository.branch} 未配置直接发布，请修改 deploy.workflow.json 的 directReleaseBranches`)
       }
       if (!directRelease && !input.useCrsAiTitle && !input.mergeTitle) {
-        return sendError(response, 400, '关闭 crs2 AI 后，请填写 Merge 标题')
+        return sendError(response, 400, '关闭 crs AI 后，请填写 Merge 标题')
       }
       const ownerAccess = directRelease
         ? null
