@@ -10,6 +10,24 @@ export class ReleaseSelectionFailure extends Error {}
 
 const environmentPrompt = '请选择环境'
 const taskPrompt = '请选择你需要发版的任务'
+const confirmationPrompt = /^(?:\?\s+.*|\+(?:-+\+)+\s+)\([Yy]\/[Nn]\)$/
+
+function readConfirmation(lines: string[]) {
+  const index = lines.findIndex((line) => confirmationPrompt.test(line))
+  if (index < 0 || lines[index].startsWith('?')) return { index }
+
+  // The multiline crs question puts the default answer after the table's bottom border.
+  const questionIndex = lines.indexOf('?', index + 1)
+  if (questionIndex < 0) return { index: -1 }
+  const summary = lines.slice(index + 1, questionIndex)
+  const headerIndex = summary.findIndex((line) => /^\|\s*环境\s*\|\s*POD\s*\|$/i.test(line))
+  if (headerIndex < 0 || !summary.slice(headerIndex + 1).some((line) => /^部署信息\s*[:：]$/.test(line))) {
+    return { index: -1 }
+  }
+  const environments = summary.slice(0, headerIndex)
+    .flatMap((line) => line.match(/^\|\s*([^|]+?)\s*\|\s*[^|]+\|$/)?.[1] ?? [])
+  return { index, environments }
+}
 
 export const releaseTerminalSize = { cols: 120, rows: 30 }
 
@@ -34,7 +52,7 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
       for (let row = screen.baseY + terminal.rows - 1; row >= 0; row -= 1) {
         lines.push(screen.getLine(row)?.translateToString(true).trim() ?? '')
       }
-      const confirmIndex = lines.findIndex((line) => /^\?\s+.*\((?:Y\/n|y\/N|y\/n)\)$/.test(line))
+      const { index: confirmIndex, environments } = readConfirmation(lines)
       const findPrompt = (prompt: string) => lines.findIndex((line) =>
         /^[?✓✔√]\s+/.test(line) && line.slice(1).trimStart().startsWith(prompt),
       )
@@ -88,6 +106,11 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
       }
 
       if (stage === 'confirm' && confirmIndex >= 0) {
+        if (environments && (!environments.length || environments.some((environment) => environment !== target.environment))) {
+          throw new ReleaseSelectionFailure(
+            `部署摘要中的环境为「${environments.join('、') || '无'}」，预期「${target.environment}」`,
+          )
+        }
         stage = 'submitted'
         return 'y\r'
       }

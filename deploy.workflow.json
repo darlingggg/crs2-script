@@ -10,6 +10,7 @@
     "testEnvironment": "国内(测试)",
     "testTask": "mtat-prod",
     "testTasksByProject": {
+      "tbox-admin": "tbox-prod",
       "tbox-taoma": "tbox-prod"
     },
     "productionEnvironment": "国内(PROD)"

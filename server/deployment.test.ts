@@ -155,7 +155,7 @@ test('recognizes the environment after the ConPTY window title and a partial red
   assert.equal(interaction.nextInput(), '\r')
 })
 
-for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wrong-environment', 'missing-task']) {
+for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wrong-environment', 'missing-task', 'summary', 'wrong-summary']) {
   test(`checks release selections using terminal redraws (${variant})`, async (t) => {
     const production = variant === 'production'
     const environment = production ? '国内(PROD)' : '国内(测试)'
@@ -166,6 +166,18 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
     }, () => {})
     t.after(() => interaction.dispose())
     const confirmation = '? 确认发布 (Y/n)'
+    const summary = (environment: string) => [
+      '?',
+      '项目: tbox-taoma',
+      '分支: release-5',
+      '最后提交: test: mock release',
+      '部署信息:',
+      '+---------------+----------+',
+      '|      环境     |   POD    |',
+      '+---------------+----------+',
+      `|   ${environment}   | prodtest |`,
+      '+---------------+----------+ (Y/n)',
+    ].join('\x1b[12X\r\n')
     const taskPrompt = '请选择你需要发版的任务'
     const write = (chunk: string) => new Promise<void>((resolve) => interaction.capture(chunk, resolve))
     const capture = async (frame: string) => {
@@ -177,7 +189,7 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
     assert.equal(await capture('? 请选择环境 ↑↓ 移动\r\n  海外(PROD)\r\n❯ ' + environment), '\r')
     const environmentEcho = '? 请选择环境 ' + environment + '\x1b[9X\r\n'
     if (production) {
-      assert.equal(await capture(environmentEcho + confirmation), 'y\r')
+      assert.equal(await capture(environmentEcho + summary(environment)), 'y\r')
     } else if (variant === 'wrong-environment') {
       await assert.rejects(capture('? 请选择环境 海外(PROD)\r\n' + confirmation), /回显为「海外\(PROD\)」/)
     } else if (variant === 'missing-task') {
@@ -195,11 +207,18 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
         assert.equal(interaction.nextInput(), undefined)
         await write('-legacy\r\n' + confirmation)
         assert.throws(() => interaction.nextInput(), /回显为「tbox-prod-legacy」/)
+      } else if (variant === 'wrong-summary') {
+        await assert.rejects(capture('? ' + taskPrompt + ' tbox-prod\r\n' + summary('国内(PROD)')), /部署摘要中的环境为「国内\(PROD\)」/)
+      } else if (variant === 'summary') {
+        await write('\x1b[2J\x1b[H? ' + taskPrompt + ' tbox-prod\r\n' + summary(environment).slice(0, -1))
+        assert.equal(interaction.nextInput(), undefined)
+        await write(')')
+        assert.equal(interaction.nextInput(), 'y\r')
       } else {
         assert.equal(await capture('? ' + taskPrompt + ' tbox-prod\r\n' + confirmation), 'y\r')
       }
     }
-    assert.equal(interaction.submitted, production || variant === 'reordered')
+    assert.equal(interaction.submitted, production || variant === 'reordered' || variant === 'summary')
   })
 }
 
@@ -304,11 +323,11 @@ test('saves validated workflow config through the API', async () => {
   const app = express()
   app.use(express.json())
   registerDeploymentRoutes(app, configPath, ownerMapPath, {
-    inspectRepository: async () => ({
+    inspectRepository: async (path) => ({
       isGitRepository: true,
       root: directory,
       branch: 'master',
-      remote: 'git@git.example.com:team/tbox-taoma.git',
+      remote: `git@git.example.com:team/${path}.git`,
     }),
     syncPackageOwner: async () => ({ changed: false, message: '' }),
   })
@@ -323,9 +342,11 @@ test('saves validated workflow config through the API', async () => {
     for (const name of ['merge', 'testRelease', 'productionRelease']) {
       assert.deepEqual(config.commands[name], { ...original.commands[name], program: 'crs' })
     }
-    const prefill = await fetch(`http://127.0.0.1:${port}/api/deployment/prefill?path=${encodeURIComponent(directory)}`)
-    assert.equal(prefill.status, 200)
-    assert.equal((await prefill.json()).config.testTask, 'tbox-prod')
+    for (const [project, task] of [['tbox-taoma', 'tbox-prod'], ['tbox-admin', 'tbox-prod'], ['other', 'mtat-prod']]) {
+      const prefill = await fetch(`http://127.0.0.1:${port}/api/deployment/prefill?path=${project}`)
+      assert.equal(prefill.status, 200)
+      assert.equal((await prefill.json()).config.testTask, task)
+    }
 
     const updated = structuredClone(original)
     updated.display.testTask = 'config-api-test'
