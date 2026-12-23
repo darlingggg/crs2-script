@@ -265,13 +265,10 @@ function quitApplication() {
   electronApp.quit()
 }
 
-function showDeploymentNotification(path: string, status: string, error?: string) {
-  const success = status === 'success'
+function showDeploymentNotification(title: string, body: string) {
   const notification = new Notification({
-    title: success ? '部署成功' : status === 'cancelled' ? '部署已取消' : '部署失败',
-    body: success
-      ? `${basename(path)} 已完成全部部署步骤`
-      : `${basename(path)}：${error || (status === 'cancelled' ? '任务已取消' : '请打开 Launchline 查看日志')}`,
+    title,
+    body,
     icon: desktopIcon(),
     silent: false,
   })
@@ -284,10 +281,19 @@ function watchDeployments() {
     const deployments = getDeploymentsSnapshot()
     for (const deployment of deployments) {
       const previous = previousStatuses.get(deployment.id)
-      if (previous === 'running' && deployment.status !== 'running') {
-        showDeploymentNotification(deployment.path, deployment.status, deployment.error)
+      const status = deployment.taskChoice ? `waiting:${deployment.taskChoice.id}` : deployment.status
+      const project = basename(deployment.path)
+      if (deployment.taskChoice && previous !== status) {
+        showDeploymentNotification('部署等待选择任务', `${project} · ${deployment.taskChoice.environment}，请在执行日志下方选择发布任务`)
+      } else if ((previous === 'running' || previous?.startsWith('waiting:')) && deployment.status !== 'running') {
+        const success = deployment.status === 'success'
+        const cancelled = deployment.status === 'cancelled'
+        showDeploymentNotification(
+          success ? '部署成功' : cancelled ? '部署已取消' : '部署失败',
+          success ? `${project} 已完成全部部署步骤` : `${project}：${deployment.error || (cancelled ? '任务已取消' : '请打开 Launchline 查看日志')}`,
+        )
       }
-      previousStatuses.set(deployment.id, deployment.status)
+      previousStatuses.set(deployment.id, status)
     }
     const runningCount = Math.max(previewDeploymentCount, deployments.filter((deployment) => deployment.status === 'running').length)
     floatingWindow?.webContents.send('desktop:deployment-count', runningCount)

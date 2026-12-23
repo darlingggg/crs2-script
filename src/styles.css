@@ -526,6 +526,17 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .deployment-log-output pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #f4f7f4; font: inherit; }
 .deployment-log-output .command pre { color: #ffc59f; }
 .deployment-log-output .error pre { color: #ff986e; }
+.awaiting-task .deployment-overview { border-color: #cc8427; background: #fff5df; color: #a86815; }
+.awaiting-task .deployment-overview strong { overflow-wrap: anywhere; }
+.awaiting-task .running .deployment-step-icon { background: #fff5df; color: #a86815; }
+.awaiting-task .deployment-log-output { min-height: 0; }
+.deploy-dialog.awaiting-task { overflow-y: auto; }
+.awaiting-task .deployment-log { min-height: 290px; }
+.deployment-dock-toggle .waiting-count { color: #ffd392; }
+@media (max-height: 760px), (max-width: 980px) {
+  .awaiting-task .deployment-steps { display: none; }
+  .awaiting-task .deployment-log { margin-top: 12px; min-height: 366px; }
+}
 .deploy-dialog-error { margin: 0 22px 12px; display: flex; align-items: center; gap: 7px; color: #b34823; font-size: 10px; }
 .deploy-dialog-actions { min-height: 66px; margin-top: auto; padding: 11px 16px 11px 22px; display: flex; align-items: center; justify-content: flex-end; gap: 9px; border-top: 1px solid var(--line); background: #f6f7f4; }
 .deploy-dialog-actions button { min-height: 40px; padding: 0 15px; border-radius: 5px; cursor: pointer; font-size: 11px; font-weight: 600; }

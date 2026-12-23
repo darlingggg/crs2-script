@@ -11,7 +11,8 @@
     "testTask": "mtat-prod",
     "testTasksByProject": {
       "tbox-admin": "tbox-prod",
-      "tbox-taoma": "tbox-prod"
+      "tbox-taoma": "tbox-prod",
+      "tbox-tierlist": "tbox-prod"
     },
     "productionEnvironment": "国内(PROD)"
   },

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import packageMetadata from '../package.json'
+import ReleaseTaskPicker from './ReleaseTaskPicker.vue'
+import type { TaskChoice } from '../server/release-prompts'
 import {
   AlertTriangle,
   ArrowRight,
@@ -93,6 +95,7 @@ type DeploymentLog = {
 
 type Deployment = {
   id: string
+  taskChoice?: TaskChoice
   path: string
   sourceBranch: string
   targetBranch: string
@@ -244,7 +247,9 @@ let removeUpdateStateListener: (() => void) | undefined
 const deployment = computed(() => deployments.value.find((item) => item.id === activeDeploymentId.value) || null)
 const deploymentIsRunning = computed(() => deployment.value?.status === 'running')
 const runningDeploymentCount = computed(() => deployments.value.filter((item) => item.status === 'running').length)
+const waitingDeploymentCount = computed(() => deployments.value.filter((item) => item.taskChoice).length)
 const dockDeployments = computed(() => [...deployments.value].sort((left, right) => {
+  if (Boolean(left.taskChoice) !== Boolean(right.taskChoice)) return left.taskChoice ? -1 : 1
   if (left.status === 'running' && right.status !== 'running') return -1
   if (left.status !== 'running' && right.status === 'running') return 1
   return new Date(right.startedAt).getTime() - new Date(left.startedAt).getTime()
@@ -433,7 +438,7 @@ function handleDeploymentLogScroll() {
 }
 
 watch(
-  () => [activeDeploymentId.value, deployment.value?.logs.length],
+  () => [activeDeploymentId.value, deployment.value?.logs.at(-1)?.id, deployDialogOpen.value],
   async ([nextId], [previousId]) => {
     if (nextId !== previousId) deploymentLogPinned.value = true
     if (!deploymentLogPinned.value) return
@@ -1055,6 +1060,7 @@ function deploymentProjectName(item: Deployment) {
 }
 
 function deploymentProgressText(item: Deployment) {
+  if (item.taskChoice) return `${item.taskChoice.environment} · 等待选择发布任务`
   if (item.status === 'success') return '部署完成'
   if (item.status === 'failed') return '部署失败'
   if (item.status === 'cancelled') return '已取消'
@@ -1075,11 +1081,16 @@ function startDeploymentPolling(id: string) {
 }
 
 async function pollDeployment(id: string) {
+  const previous = deployments.value.find((item) => item.id === id)
+  const isCurrent = () => previous === deployments.value.find((item) => item.id === id)
   try {
     const response = await fetch(`/api/deployments/${id}`)
     const data = await response.json()
+    // A choice submission or cancellation may have already refreshed the session.
+    if (!isCurrent()) return
+    if (response.status === 404) stopDeploymentPolling(id)
     if (!response.ok) throw new Error(data.error || '无法读取部署状态')
-    const previous = deployments.value.find((item) => item.id === id)
+    if (activeDeploymentId.value === id) deploymentError.value = ''
     upsertDeployment(data)
     if (data.status !== 'running') {
       stopDeploymentPolling(id)
@@ -1094,8 +1105,7 @@ async function pollDeployment(id: string) {
       }
     }
   } catch (error) {
-    stopDeploymentPolling(id)
-    if (activeDeploymentId.value === id) deploymentError.value = error instanceof Error ? error.message : '无法读取部署状态'
+    if (isCurrent() && activeDeploymentId.value === id) deploymentError.value = error instanceof Error ? error.message : '无法读取部署状态'
   }
 }
 
@@ -1815,7 +1825,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="deployDialogOpen" class="deploy-dialog-backdrop">
-      <section class="deploy-dialog" :class="{ 'deployment-run-dialog': deployment }" role="dialog" aria-modal="true" aria-labelledby="deploy-dialog-title">
+      <section class="deploy-dialog" :class="{ 'deployment-run-dialog': deployment, 'awaiting-task': deployment?.taskChoice }" role="dialog" aria-modal="true" aria-labelledby="deploy-dialog-title">
         <header class="deploy-dialog-header">
           <div class="deploy-dialog-title">
             <span><GitPullRequestArrow :size="19" /></span>
@@ -1823,7 +1833,7 @@ onBeforeUnmount(() => {
               <small>{{ deployment ? 'DEPLOYMENT RUN' : 'DEPLOYMENT PLAN' }}</small>
               <h2 id="deploy-dialog-title">
                 {{ deployment
-                  ? `${deploymentProjectName(deployment)} · ${deployment.status === 'running' ? '部署进行中' : deployment.status === 'success' ? '部署完成' : '部署已停止'}`
+                  ? `${deploymentProjectName(deployment)} · ${deployment.taskChoice ? '等待选择任务' : deployment.status === 'running' ? '部署进行中' : deployment.status === 'success' ? '部署完成' : '部署已停止'}`
                   : '确认一键部署' }}
               </h2>
             </div>
@@ -1934,11 +1944,13 @@ onBeforeUnmount(() => {
         <template v-else>
           <div class="deployment-overview" :class="deployment.status">
             <div>
-              <LoaderCircle v-if="deployment.status === 'running'" :size="21" class="spinning" />
+              <CircleAlert v-if="deployment.taskChoice" :size="21" />
+              <LoaderCircle v-else-if="deployment.status === 'running'" :size="21" class="spinning" />
               <CheckCircle2 v-else-if="deployment.status === 'success'" :size="21" />
               <CircleAlert v-else :size="21" />
               <span>
-                <strong>{{ deployment.status === 'running' ? '正在执行部署流程' : deployment.status === 'success' ? '全部步骤已完成' : deployment.error }}</strong>
+                <strong v-if="deployment.taskChoice" role="status">{{ deployment.taskChoice.environment }} 未找到「{{ deployment.taskChoice.expected }}」，请在执行日志下方选择发布任务</strong>
+                <strong v-else>{{ deployment.status === 'running' ? '正在执行部署流程' : deployment.status === 'success' ? '全部步骤已完成' : deployment.error }}</strong>
                 <small>{{ deployment.sourceBranch === deployment.targetBranch ? `${deployment.sourceBranch} · 直接发布` : `${deployment.sourceBranch} → ${deployment.targetBranch}` }}</small>
               </span>
             </div>
@@ -1948,14 +1960,15 @@ onBeforeUnmount(() => {
           <ol class="deployment-steps">
             <li v-for="(step, index) in deployment.steps" :key="step.id" :class="step.status">
               <span class="deployment-step-icon">
-                <LoaderCircle v-if="step.status === 'running'" :size="14" class="spinning" />
+                <Clock3 v-if="step.status === 'running' && deployment.taskChoice" :size="14" />
+                <LoaderCircle v-else-if="step.status === 'running'" :size="14" class="spinning" />
                 <Check v-else-if="step.status === 'success'" :size="14" />
                 <X v-else-if="step.status === 'failed'" :size="14" />
                 <span v-else>{{ index + 1 }}</span>
               </span>
               <div>
                 <strong>{{ step.label }}</strong>
-                <small>{{ step.detail || step.command || '等待执行' }}</small>
+                <small>{{ step.status === 'running' && deployment.taskChoice ? '等待选择任务' : step.detail || step.command || '等待执行' }}</small>
               </div>
             </li>
           </ol>
@@ -1968,6 +1981,13 @@ onBeforeUnmount(() => {
                 <pre>{{ log.message }}</pre>
               </div>
             </div>
+            <ReleaseTaskPicker
+              v-if="deployment.taskChoice"
+              :key="deployment.taskChoice.id"
+              :deployment-id="deployment.id"
+              :choice="deployment.taskChoice"
+              @refresh="pollDeployment"
+            />
           </div>
         </template>
 
@@ -1988,7 +2008,8 @@ onBeforeUnmount(() => {
             </button>
           </template>
           <template v-else-if="deploymentIsRunning">
-            <span class="polling-note">
+            <span v-if="deployment.taskChoice" class="polling-note">等待选择期间暂停计时，可收起窗口，稍后从部署任务中继续。</span>
+            <span v-else class="polling-note">
               测试发布报错后 {{ deploymentConfig?.releaseErrorRetrySeconds || 15 }} 秒重试一次；生产发布每 {{ deploymentConfig?.productionIntervalSeconds || 60 }} 秒尝试，最多 {{ deploymentConfig?.productionMaxAttempts || 10 }} 次
             </span>
             <button class="dialog-secondary" type="button" @click="minimizeDeployDialog">收起窗口</button>
@@ -2125,10 +2146,11 @@ onBeforeUnmount(() => {
         aria-controls="deployment-task-list"
         @click="deploymentDockOpen = !deploymentDockOpen"
       >
-        <span class="deployment-dock-icon"><Layers3 :size="17" /></span>
+        <span class="deployment-dock-icon"><CircleAlert v-if="waitingDeploymentCount" :size="17" /><Layers3 v-else :size="17" /></span>
         <span>
           <strong>部署任务</strong>
-          <small>{{ runningDeploymentCount ? `${runningDeploymentCount} 个正在进行` : `${deployments.length} 条记录` }}</small>
+          <small v-if="waitingDeploymentCount" class="waiting-count" role="status">{{ waitingDeploymentCount }} 个等待选择发布任务</small>
+          <small v-else>{{ runningDeploymentCount ? `${runningDeploymentCount} 个正在进行` : `${deployments.length} 条记录` }}</small>
         </span>
         <ChevronRight :size="16" :class="{ expanded: deploymentDockOpen }" />
       </button>
@@ -2136,7 +2158,8 @@ onBeforeUnmount(() => {
         <div v-for="item in dockDeployments" :key="item.id" class="deployment-dock-item" :class="item.status">
           <button type="button" class="deployment-dock-main" @click="openDeployment(item)">
             <span class="deployment-dock-status">
-              <LoaderCircle v-if="item.status === 'running'" :size="15" class="spinning" />
+              <Clock3 v-if="item.taskChoice" :size="15" />
+              <LoaderCircle v-else-if="item.status === 'running'" :size="15" class="spinning" />
               <Check v-else-if="item.status === 'success'" :size="15" />
               <X v-else :size="15" />
             </span>

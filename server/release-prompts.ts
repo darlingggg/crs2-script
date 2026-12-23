@@ -1,9 +1,17 @@
 import xterm from '@xterm/headless'
+import { randomUUID } from 'node:crypto'
 
 export type ReleaseTarget = {
   environment: string
   task: string
   taskOptional: boolean
+}
+
+export type TaskChoice = {
+  id: string
+  environment: string
+  expected: string
+  options: string[]
 }
 
 export class ReleaseSelectionFailure extends Error {}
@@ -35,6 +43,9 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
   const terminal = new xterm.Terminal({ ...releaseTerminalSize, allowProposedApi: true, scrollback: 100 })
   let stage: 'environment' | 'task' | 'confirm' | 'submitted' = 'environment'
   let awaitingAnswer = false
+  let sawTaskMenu = false
+  let pending: TaskChoice | undefined
+  let moveUp = false
   let lastFocus: string | undefined
   const visited = new Set<string>()
 
@@ -45,7 +56,17 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
     dispose() {
       terminal.dispose()
     },
-    nextInput(): string | undefined {
+    selectTask(choiceId: string, task: string) {
+      if (!pending || pending.id !== choiceId || !pending.options.includes(task)) return false
+      // This target is shared by retries of the same step, never across environments.
+      target.task = task
+      pending = undefined
+      visited.clear()
+      lastFocus = undefined
+      return true
+    },
+    nextInput(stalled = false): string | TaskChoice | undefined {
+      if (pending) return
       // ConPTY can repaint a portion of a line and prepend an OSC window title.
       const screen = terminal.buffer.active
       const lines: string[] = []
@@ -83,7 +104,7 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
         }
 
         if (confirmIndex >= 0 && (promptIndex < 0 || confirmIndex < promptIndex)) {
-          if (!isEnvironment && target.taskOptional && promptIndex < 0 && visited.size === 0) {
+          if (!isEnvironment && target.taskOptional && promptIndex < 0 && !sawTaskMenu) {
             stage = 'confirm'
             break
           }
@@ -92,17 +113,22 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
         if (promptIndex < 0) return
         const focused = lines.slice(0, promptIndex)
           .find((line) => /^[❯›>]\s+/.test(line))?.slice(1).trim()
-        if (!focused || lastFocus === focused) return
+        if (!focused || (lastFocus === focused && !stalled)) return
+        if (!isEnvironment) sawTaskMenu = true
         if (focused === expected) {
           awaitingAnswer = true
           return '\r'
         }
         if (visited.has(focused)) {
-          throw new ReleaseSelectionFailure(`${prompt}的列表中找不到「${expected}」`)
+          if (isEnvironment) throw new ReleaseSelectionFailure(`${prompt}的列表中找不到「${expected}」`)
+          // Only offer labels actually focused by CRS, including across paginated menus.
+          if (lastFocus === focused) moveUp = !moveUp
+          pending = { id: randomUUID(), environment: target.environment, expected, options: [...visited] }
+          return pending
         }
         visited.add(focused)
         lastFocus = focused
-        return terminal.modes.applicationCursorKeysMode ? '\x1bOB' : '\x1b[B'
+        return (terminal.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + (moveUp ? 'A' : 'B')
       }
 
       if (stage === 'confirm' && confirmIndex >= 0) {
@@ -117,6 +143,9 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
     },
     get submitted() {
       return stage === 'submitted'
+    },
+    get navigatingTasks() {
+      return stage === 'task' && !pending && !awaitingAnswer && visited.size > 0
     },
   }
 }

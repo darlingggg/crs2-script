@@ -5,7 +5,7 @@ import { basename } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { Express, Request, Response } from 'express'
 import * as pty from 'node-pty'
-import { createReleaseInteraction, releaseTerminalSize, ReleaseSelectionFailure, type ReleaseTarget } from './release-prompts.ts'
+import { createReleaseInteraction, releaseTerminalSize, ReleaseSelectionFailure, type ReleaseTarget, type TaskChoice } from './release-prompts.ts'
 
 type RepositoryInfo = {
   isGitRepository: boolean
@@ -87,6 +87,8 @@ type DeploymentSession = {
   repository?: RepositoryInfo
   cancelled: boolean
   child?: RunningProcess
+  taskChoice?: TaskChoice
+  selectTask?: (task: string) => boolean
 }
 
 type DeploymentInput = {
@@ -127,7 +129,7 @@ function stripAnsi(value: string) {
 }
 
 function publicSession(session: DeploymentSession) {
-  const { child: _child, cancelled: _cancelled, ...result } = session
+  const { child: _child, cancelled: _cancelled, selectTask: _selectTask, ...result } = session
   return result
 }
 
@@ -384,16 +386,77 @@ export function runCommand(
     const responseTimers: NodeJS.Timeout[] = []
     let releaseTimer: NodeJS.Timeout | undefined
     let releasePromptTimeout: NodeJS.Timeout | undefined
+    let navigationTimer: NodeJS.Timeout | undefined
     const release = releaseTarget && createReleaseInteraction(releaseTarget, (message) => addLog(session, stepId, message))
     let writeInput: (value: string) => void = () => undefined
     let writeReleaseInput: (value: string) => void = () => undefined
 
-    const abort = (error: Error) => {
-      outputFailure = error
+    let remainingMs = config.timeoutMs
+    let startedAt: number
+    const startTimeout = () => {
+      startedAt = Date.now()
+      return setTimeout(() => {
+        timedOut = true
+        if (session.child) terminateChild(session.child)
+      }, remainingMs)
+    }
+    let timeout = startTimeout()
+
+    const clearCommandState = () => {
+      clearTimeout(timeout)
       responseTimers.forEach(clearTimeout)
       clearTimeout(releaseTimer)
       clearTimeout(releasePromptTimeout)
+      clearTimeout(navigationTimer)
+      session.taskChoice = undefined
+      session.selectTask = undefined
+    }
+
+    const abort = (error: Error) => {
+      outputFailure = error
+      clearCommandState()
       if (session.child) terminateChild(session.child)
+    }
+
+    const advanceRelease = (stalled = false) => {
+      if (!release || !releaseTarget || session.taskChoice || session.cancelled || timedOut || settled || outputFailure) return
+      try {
+        const input = release.nextInput(stalled)
+        if (!input) return
+        clearTimeout(navigationTimer)
+        clearTimeout(releasePromptTimeout)
+        if (typeof input !== 'string') {
+          // Keep the same PTY alive. Human response time does not consume the command budget.
+          clearTimeout(timeout)
+          remainingMs -= Date.now() - startedAt
+          session.taskChoice = input
+          addLog(session, stepId, `${input.environment} 未匹配到「${input.expected}」，等待手动选择发布任务`)
+          session.selectTask = (task) => {
+            if (!release.selectTask(input.id, task)) return false
+            session.taskChoice = undefined
+            session.selectTask = undefined
+            addLog(session, stepId, `手动选择发布任务「${task}」 · ${input.environment}`)
+            timeout = startTimeout()
+            waitForReleasePrompt()
+            scheduleRelease()
+            return true
+          }
+          return
+        }
+        if (!release.submitted) waitForReleasePrompt()
+        // A single-item menu may not redraw at all after an arrow key.
+        if (release.navigatingTasks) navigationTimer = setTimeout(() => advanceRelease(true), 3000)
+        writeReleaseInput(input)
+      } catch (error) {
+        abort(error instanceof Error ? error : new ReleaseSelectionFailure(String(error)))
+      }
+    }
+
+    const scheduleRelease = () => {
+      if (settled || outputFailure || session.taskChoice) return
+      clearTimeout(releaseTimer)
+      // Coalesce fragmented terminal redraws before reading the highlighted choice.
+      releaseTimer = setTimeout(advanceRelease, 100)
     }
 
     const waitForReleasePrompt = () => {
@@ -445,40 +508,16 @@ export function runCommand(
       if (outputFailure) return
       if (release && !release.submitted) {
         clearTimeout(releaseTimer)
-        release.capture(raw, () => {
-          if (settled || outputFailure) return
-          clearTimeout(releaseTimer)
-          // Coalesce fragmented terminal redraws before reading the highlighted choice.
-          releaseTimer = setTimeout(() => {
-            if (session.cancelled || timedOut || settled || outputFailure) return
-            try {
-              const input = release.nextInput()
-              if (!input) return
-              if (release.submitted) clearTimeout(releasePromptTimeout)
-              else waitForReleasePrompt()
-              writeReleaseInput(input)
-            } catch (error) {
-              abort(error instanceof Error ? error : new ReleaseSelectionFailure(String(error)))
-            }
-          }, 100)
-        })
+        release.capture(raw, scheduleRelease)
       } else {
         scheduleNextResponse()
       }
     }
 
-    const timeout = setTimeout(() => {
-      timedOut = true
-      if (session.child) terminateChild(session.child)
-    }, config.timeoutMs)
-
     const finish = (exitCode: number) => {
       if (settled) return
       settled = true
-      clearTimeout(timeout)
-      responseTimers.forEach(clearTimeout)
-      clearTimeout(releaseTimer)
-      clearTimeout(releasePromptTimeout)
+      clearCommandState()
       release?.dispose()
       session.child = undefined
       if (session.cancelled) return reject(new DeploymentCancelled('部署已取消'))
@@ -493,10 +532,7 @@ export function runCommand(
     const failToStart = (error: unknown) => {
       if (settled) return
       settled = true
-      clearTimeout(timeout)
-      responseTimers.forEach(clearTimeout)
-      clearTimeout(releaseTimer)
-      clearTimeout(releasePromptTimeout)
+      clearCommandState()
       release?.dispose()
       session.child = undefined
       reject(error)
@@ -907,7 +943,7 @@ async function executeDeployment(
       taskOptional: false,
     })
     await runReleaseWithErrorRetry(session, 'test_release', config.commands.testRelease, context, config.releaseErrorRetry, testTarget)
-    finishStep(session, 'test_release', `${config.display.testEnvironment} / ${testTask}`)
+    finishStep(session, 'test_release', `${config.display.testEnvironment} / ${testTarget?.task ?? testTask}`)
 
     startStep(session, 'production_release')
     const productionTarget = crsReleaseTarget(config.commands.productionRelease, {
@@ -1111,11 +1147,24 @@ export function registerDeploymentRoutes(app: Express, configPath: string, owner
     response.json(publicSession(session))
   })
 
+  app.post('/api/deployments/:id/task', (request: Request, response: Response) => {
+    const session = sessions.get(String(request.params.id))
+    if (!session) return sendError(response, 404, '部署任务不存在')
+    const choice = session.taskChoice
+    if (session.cancelled || session.status !== 'running' || !choice || !session.selectTask || choice.id !== request.body?.choiceId) {
+      return sendError(response, 409, '当前选择已失效，请查看最新部署状态')
+    }
+    if (!session.selectTask(request.body.task)) return sendError(response, 400, '请选择当前列表中的发布任务')
+    response.json(publicSession(session))
+  })
+
   app.post('/api/deployments/:id/cancel', (request: Request, response: Response) => {
     const session = sessions.get(String(request.params.id))
     if (!session) return sendError(response, 404, '部署任务不存在')
     if (session.status !== 'running') return response.json(publicSession(session))
     session.cancelled = true
+    session.taskChoice = undefined
+    session.selectTask = undefined
     if (session.child) terminateChild(session.child)
     response.json(publicSession(session))
   })

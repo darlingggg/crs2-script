@@ -159,11 +159,12 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
   test(`checks release selections using terminal redraws (${variant})`, async (t) => {
     const production = variant === 'production'
     const environment = production ? '国内(PROD)' : '国内(测试)'
-    const interaction = createReleaseInteraction({
+    const target = {
       environment,
       task: 'tbox-prod',
       taskOptional: production,
-    }, () => {})
+    }
+    const interaction = createReleaseInteraction(target, () => {})
     t.after(() => interaction.dispose())
     const confirmation = '? 确认发布 (Y/n)'
     const summary = (environment: string) => [
@@ -201,7 +202,22 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
       assert.equal(await capture(menu + '❯ tbox-pre\r\n  ' + task + '\r\n  tbox-test'), '\x1b[B')
       assert.equal(await capture(menu + '  tbox-pre\r\n❯ ' + task + '\r\n  tbox-test'), variant === 'missing' ? '\x1b[B' : '\r')
       if (variant === 'missing') {
-        await assert.rejects(capture(menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test'), /找不到「tbox-prod」/)
+        const choice = await capture(menu + '  tbox-pre\r\n  ' + task + '\r\n❯ tbox-test')
+        assert.ok(choice && typeof choice === 'object' && choice.id)
+        assert.deepEqual(choice.options, ['tbox-test', 'tbox-pre', task])
+        assert.equal(choice.environment, environment)
+        assert.equal(choice.expected, target.task)
+        assert.equal(interaction.selectTask('expired', task), false)
+        assert.equal(interaction.selectTask(choice.id, 'unknown'), false)
+        assert.equal(interaction.nextInput(), undefined)
+        assert.equal(interaction.submitted, false)
+        assert.equal(interaction.selectTask(choice.id, task), true)
+        assert.equal(interaction.selectTask(choice.id, 'tbox-test'), false)
+        assert.equal(target.task, task)
+        assert.equal(interaction.nextInput(), '\x1b[B')
+        assert.equal(await capture(menu + '❯ tbox-pre\r\n  ' + task + '\r\n  tbox-test'), '\x1b[B')
+        assert.equal(await capture(menu + '  tbox-pre\r\n❯ ' + task + '\r\n  tbox-test'), '\r')
+        assert.equal(await capture('? ' + taskPrompt + ' ' + task + '\r\n' + confirmation), 'y\r')
       } else if (variant === 'wrong-echo') {
         await write('\x1b[2J\x1b[H? ' + taskPrompt + ' tbox-prod')
         assert.equal(interaction.nextInput(), undefined)
@@ -218,9 +234,29 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
         assert.equal(await capture('? ' + taskPrompt + ' tbox-prod\r\n' + confirmation), 'y\r')
       }
     }
-    assert.equal(interaction.submitted, production || variant === 'reordered' || variant === 'summary')
+    assert.equal(interaction.submitted, production || ['reordered', 'missing', 'summary'].includes(variant))
   })
 }
+
+test('a stalled production menu offers its only task and still requires an exact echo', async (t) => {
+  const target = { environment: '国内(PROD)', task: 'missing', taskOptional: true }
+  const interaction = createReleaseInteraction(target, () => {})
+  t.after(() => interaction.dispose())
+  const write = (frame: string) => new Promise<void>((resolve) => interaction.capture('\x1b[2J\x1b[H' + frame, resolve))
+  await write('? 请选择环境\r\n❯ 国内(PROD)')
+  assert.equal(interaction.nextInput(), '\r')
+  await write('? 请选择环境 国内(PROD)\r\n? 请选择你需要发版的任务\r\n❯ only-task')
+  assert.equal(interaction.nextInput(), '\x1b[B')
+  assert.equal(interaction.nextInput(), undefined)
+  const choice = interaction.nextInput(true)
+  assert.ok(choice && typeof choice === 'object')
+  assert.deepEqual(choice.options, ['only-task'])
+  assert.equal(interaction.selectTask(choice.id, 'only-task'), true)
+  assert.equal(interaction.nextInput(), '\r')
+  await write('? 请选择你需要发版的任务 wrong-task\r\n? 确认发布 (Y/n)')
+  assert.throws(() => interaction.nextInput(), /回显为「wrong-task」/)
+  assert.equal(interaction.submitted, false)
+})
 
 test('release retries once after 15 seconds and stops after a second failure', async () => {
   const attempts: number[] = []
@@ -342,10 +378,15 @@ test('saves validated workflow config through the API', async () => {
     for (const name of ['merge', 'testRelease', 'productionRelease']) {
       assert.deepEqual(config.commands[name], { ...original.commands[name], program: 'crs' })
     }
-    for (const [project, task] of [['tbox-taoma', 'tbox-prod'], ['tbox-admin', 'tbox-prod'], ['other', 'mtat-prod']]) {
+    for (const [project, task] of [
+      ['tbox-taoma', 'tbox-prod'],
+      ['tbox-admin', 'tbox-prod'],
+      ['tbox-tierlist', 'tbox-prod'],
+      ['other', 'mtat-prod'],
+    ]) {
       const prefill = await fetch(`http://127.0.0.1:${port}/api/deployment/prefill?path=${project}`)
       assert.equal(prefill.status, 200)
-      assert.equal((await prefill.json()).config.testTask, task)
+      assert.equal((await prefill.json()).config.testTask, task, project)
     }
 
     const updated = structuredClone(original)
