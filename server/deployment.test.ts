@@ -190,7 +190,7 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
     assert.equal(await capture('? 请选择环境 ↑↓ 移动\r\n  海外(PROD)\r\n❯ ' + environment), '\r')
     const environmentEcho = '? 请选择环境 ' + environment + '\x1b[9X\r\n'
     if (production) {
-      assert.equal(await capture(environmentEcho + summary(environment)), 'y\r')
+      assert.equal(await capture(environmentEcho + summary(environment)), 'Y\r')
     } else if (variant === 'wrong-environment') {
       await assert.rejects(capture('? 请选择环境 海外(PROD)\r\n' + confirmation), /回显为「海外\(PROD\)」/)
     } else if (variant === 'missing-task') {
@@ -217,7 +217,7 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
         assert.equal(interaction.nextInput(), '\x1b[B')
         assert.equal(await capture(menu + '❯ tbox-pre\r\n  ' + task + '\r\n  tbox-test'), '\x1b[B')
         assert.equal(await capture(menu + '  tbox-pre\r\n❯ ' + task + '\r\n  tbox-test'), '\r')
-        assert.equal(await capture('? ' + taskPrompt + ' ' + task + '\r\n' + confirmation), 'y\r')
+        assert.equal(await capture('? ' + taskPrompt + ' ' + task + '\r\n' + confirmation), 'Y\r')
       } else if (variant === 'wrong-echo') {
         await write('\x1b[2J\x1b[H? ' + taskPrompt + ' tbox-prod')
         assert.equal(interaction.nextInput(), undefined)
@@ -229,12 +229,58 @@ for (const variant of ['reordered', 'production', 'missing', 'wrong-echo', 'wron
         await write('\x1b[2J\x1b[H? ' + taskPrompt + ' tbox-prod\r\n' + summary(environment).slice(0, -1))
         assert.equal(interaction.nextInput(), undefined)
         await write(')')
-        assert.equal(interaction.nextInput(), 'y\r')
+        assert.equal(interaction.nextInput(), 'Y\r')
       } else {
-        assert.equal(await capture('? ' + taskPrompt + ' tbox-prod\r\n' + confirmation), 'y\r')
+        assert.equal(await capture('? ' + taskPrompt + ' tbox-prod\r\n' + confirmation), 'Y\r')
       }
     }
     assert.equal(interaction.submitted, production || ['reordered', 'missing', 'summary'].includes(variant))
+  })
+}
+
+for (const variant of ['test', 'production', 'mixed-targets', 'wrong-task', 'incomplete', 'other-question']) {
+  test('handles CRS confirmation below the deployment target table (' + variant + ')', async (t) => {
+    const production = variant === 'production'
+    const environment = production ? '国内(PROD)' : '国内(测试)'
+    const interaction = createReleaseInteraction({ environment, task: 'mtat-prod', taskOptional: production }, () => {})
+    t.after(() => interaction.dispose())
+    const write = (chunk: string) => new Promise<void>((resolve) => interaction.capture(chunk, resolve))
+    await write('? 请选择环境\r\n❯ ' + environment)
+    assert.equal(interaction.nextInput(), '\r')
+    await write('\x1b[2J\x1b[H? 请选择环境 ' + environment + '\r\n')
+    if (!production) {
+      await write('? 请选择你需要发版的任务\r\n❯ mtat-prod')
+      assert.equal(interaction.nextInput(), '\r')
+      await write('\x1b[2J\x1b[H? 请选择你需要发版的任务 ' + (variant === 'wrong-task' ? 'other' : 'mtat-prod') + '\r\n')
+    }
+    const border = '+----------------+------------+'
+    await write([
+      '发版信息',
+      '  项目名称  tpl-redeem-code',
+      '  目标分支  release-18',
+      '  最后提交  ai(theme): 更新主题',
+      '? 部署目标' + (production ? 'X' : ''),
+      border,
+      '|      环境      |    POD     |',
+      border,
+      '|   ' + environment + '   |  prodtest  |',
+      ...(variant === 'mixed-targets' ? ['| 国内(PROD) | prod |'] : []),
+      ...(variant === 'incomplete' ? [] : [border]),
+      variant === 'other-question' ? '是否继续其他操作? (Y/n' : production ? '确认发版?  (Y/n' : '确认发版？ (Y/n',
+    ].join('\x1b[10X\r\n'))
+    assert.equal(interaction.nextInput(), undefined)
+    await write(production ? ')X' : ')\x1b[10X')
+    if (variant === 'mixed-targets') {
+      assert.throws(() => interaction.nextInput(), /部署摘要中的环境/)
+    } else if (variant === 'wrong-task') {
+      assert.throws(() => interaction.nextInput(), /回显为「other」/)
+    } else if (variant === 'incomplete' || variant === 'other-question') {
+      assert.equal(interaction.nextInput(), undefined)
+    } else {
+      assert.equal(interaction.nextInput(), 'Y\r')
+      assert.equal(interaction.nextInput(), undefined)
+    }
+    assert.equal(interaction.submitted, variant === 'test' || production)
   })
 }
 

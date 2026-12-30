@@ -19,21 +19,43 @@ export class ReleaseSelectionFailure extends Error {}
 const environmentPrompt = '请选择环境'
 const taskPrompt = '请选择你需要发版的任务'
 const confirmationPrompt = /^(?:\?\s+.*|\+(?:-+\+)+\s+)\([Yy]\/[Nn]\)$/
+const targetConfirmation = /^确认发版\s*[?？]\s*\([Yy]\/[Nn]\)X?$/
+const tableHeader = /^\|\s*环境\s*\|\s*POD\s*\|$/i
+const tableRow = /^\|\s*([^|]+?)\s*\|\s*[^|]+\|$/
+const tableBorder = /^\+-+\+-+\+$/
 
 function readConfirmation(lines: string[]) {
-  const index = lines.findIndex((line) => confirmationPrompt.test(line))
+  // The terminal is scanned bottom-up. Newer CRS versions put the question
+  // below the target table, with the prompt marker on the heading instead.
+  const index = lines.findIndex((line) => confirmationPrompt.test(line) || targetConfirmation.test(line))
   if (index < 0 || lines[index].startsWith('?')) return { index }
 
-  // The multiline crs question puts the default answer after the table's bottom border.
+  if (targetConfirmation.test(lines[index])) {
+    const heading = lines.findIndex((line, i) => i > index && /^\?\s+部署目标\s*[:：]?X?$/.test(line))
+    if (heading < 0) return { index: -1 }
+    const table = lines.slice(index + 1, heading).filter(Boolean).reverse()
+    if (table.length < 5 || !tableBorder.test(table[0]) || !tableHeader.test(table[1])
+      || !tableBorder.test(table[2]) || !tableBorder.test(table[table.length - 1])) return { index: -1 }
+    const environments: string[] = []
+    for (const row of table.slice(3, -1)) {
+      if (tableBorder.test(row)) continue
+      const environment = row.match(tableRow)?.[1]?.trim()
+      if (!environment) return { index: -1 }
+      environments.push(environment)
+    }
+    return { index, environments }
+  }
+
+  // Older multiline questions append the default answer to the bottom border.
   const questionIndex = lines.indexOf('?', index + 1)
   if (questionIndex < 0) return { index: -1 }
   const summary = lines.slice(index + 1, questionIndex)
-  const headerIndex = summary.findIndex((line) => /^\|\s*环境\s*\|\s*POD\s*\|$/i.test(line))
+  const headerIndex = summary.findIndex((line) => tableHeader.test(line))
   if (headerIndex < 0 || !summary.slice(headerIndex + 1).some((line) => /^部署信息\s*[:：]$/.test(line))) {
     return { index: -1 }
   }
   const environments = summary.slice(0, headerIndex)
-    .flatMap((line) => line.match(/^\|\s*([^|]+?)\s*\|\s*[^|]+\|$/)?.[1] ?? [])
+    .flatMap((line) => line.match(tableRow)?.[1] ?? [])
   return { index, environments }
 }
 
@@ -138,7 +160,7 @@ export function createReleaseInteraction(target: ReleaseTarget, log: (message: s
           )
         }
         stage = 'submitted'
-        return 'y\r'
+        return 'Y\r'
       }
     },
     get submitted() {
